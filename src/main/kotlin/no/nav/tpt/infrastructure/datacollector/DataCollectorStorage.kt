@@ -77,6 +77,7 @@ interface DatacollectorRepository {
     suspend fun insert(checks: CheckResultsForRepo, preservationMode: PreservationMode = KEEP_SUPPRESSION)
     suspend fun allForOwner(teamSlugs: List<String>): List<CheckResultsForRepo>
     suspend fun setSuppression(repo: String, checkName: String, suppressed: Boolean)
+    suspend fun deleteChecksFor(repo: String): Int
 }
 
 class DataCollectorRepositoryImpl(private val database: Database) : DatacollectorRepository {
@@ -175,12 +176,16 @@ class DataCollectorRepositoryImpl(private val database: Database) : Datacollecto
     }
 
     override suspend fun setSuppression(repo: String, checkName: String, suppressed: Boolean) {
-        transaction(database) {
+        dbQuery {
             DataCollectorChecks.update({ DataCollectorChecks.repo eq repo and (DataCollectorChecks.checkName eq checkName) }) {
                 it[this.suppressed] = suppressed
             }
         }
     }
+
+    override suspend fun deleteChecksFor(repo: String) = dbQuery {
+            DataCollectorChecks.deleteWhere { DataCollectorChecks.repo eq repo }
+        }
 
 }
 

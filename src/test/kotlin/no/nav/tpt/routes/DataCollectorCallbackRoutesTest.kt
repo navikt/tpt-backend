@@ -186,4 +186,31 @@ class DataCollectorCallbackRoutesTest {
 
         assertEquals(HttpStatusCode.BadRequest, response.status)
     }
+
+    @Test
+    fun `should return 404 when deletion is attempted for a non-existing repo`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+        val response = client.delete("/callbacks/checks?repoWithOwner=somerepo") {
+            header(HttpHeaders.Authorization, "Bearer data-collector")
+        }
+        assertEquals(HttpStatusCode.NotFound, response.status)
+    }
+
+    @Test
+    fun `a default repo owner is added when missing for checks deletion`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+        val response = client.delete("/callbacks/checks?repoWithOwner=yolo") {
+            header(HttpHeaders.Authorization, "Bearer data-collector")
+        }
+        assertEquals(HttpStatusCode.NoContent, response.status)
+    }
+
+    @Test
+    fun `all is good if repo owner is present for checks deletion`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+        val response = client.delete("/callbacks/checks?repoWithOwner=navikt/yolo") {
+            header(HttpHeaders.Authorization, "Bearer data-collector")
+        }
+        assertEquals(HttpStatusCode.NoContent, response.status)
+    }
 }

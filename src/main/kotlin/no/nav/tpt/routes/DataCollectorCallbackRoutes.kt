@@ -1,17 +1,20 @@
 package no.nav.tpt.routes
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.log
 import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingCall
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.serialization.json.Json
 import no.nav.tpt.infrastructure.datacollector.CheckResultsForRepo
 import no.nav.tpt.infrastructure.datacollector.GitHubSyncSignal
 import no.nav.tpt.infrastructure.github.GitHubRepositoryMessage
+import no.nav.tpt.infrastructure.github.normalizeGitHubRepositoryName
 import no.nav.tpt.infrastructure.sse.SseEvent
 import no.nav.tpt.metrics.TPTMetrics
 import no.nav.tpt.plugins.BadRequestException
@@ -55,6 +58,18 @@ fun Route.dataCollectorCallbackRoutes() {
                     throw e
                 }
                 TPTMetrics.checksPersisted(checkResults.results.size)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            delete("/checks") {
+                val repoWithOwner = call.queryParameters["repoWithOwner"] ?: throw BadRequestException("repoWithOwner query param must be present")
+                val normalized = normalizeGitHubRepositoryName(repoWithOwner)
+                val deleted = call.dependencies.dataCollectorRepository.deleteChecksFor(normalized)
+                if (deleted == 0) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@delete
+                }
+                call.application.log.info("Deleted $deleted check results for $normalized")
                 call.respond(HttpStatusCode.NoContent)
             }
         }

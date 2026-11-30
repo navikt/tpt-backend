@@ -23,4 +23,9 @@ class FakeDatacollectorRepository: DatacollectorRepository {
     )
 
     override suspend fun setSuppression(repo: String, checkName: String, suppressed: Boolean) { }
+    override suspend fun deleteChecksFor(repo: String) = when (repo) {
+        "yolo" -> 1
+        "navikt/yolo" -> 2
+        else -> 0
+    }
 }

@@ -198,4 +198,18 @@ class DataCollectorRepositoryTest {
         assertTrue(readBack.first().results.first().suppressed)
     }
 
+    @Test
+    fun `delete all checks for a repo`() = runTest{
+        val team = "deletion-team"
+        val crr = CheckResultsForRepo(
+            "navikt/reponame", listOf(team),
+            listOf(CheckResult.AllGood("check", whenChecked = now, suppressed = false),
+                CheckResult.NeedsWork("othercheck", whenChecked = now, suppressed = false, reasons = listOf("thing")))
+        )
+        repository.insert(crr)
+        repository.deleteChecksFor("navikt/reponame")
+        val readBack = repository.allForOwner(listOf(team))
+        assertTrue(readBack.isEmpty())
+    }
+
 }
