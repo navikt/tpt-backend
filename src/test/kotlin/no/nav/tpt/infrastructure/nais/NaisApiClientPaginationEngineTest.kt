@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NaisApiClientPaginationEngineTest {
@@ -297,25 +298,24 @@ class NaisApiClientPaginationEngineTest {
     }
 
     @Test
-    fun `should reject incomplete scan coverage on finding continuation pages`() = runTest {
-        val requestCount = AtomicInteger(0)
-        val mockEngine = MockEngine { _ ->
-            val content = when (requestCount.incrementAndGet()) {
-                1 -> workloadWithMoreVulnerabilitiesResponse
-                else -> """{"data":{"node":{"id":"app-1","vulnerabilityCoverage":{"status":"PENDING"},
+    fun `should skip findings when coverage becomes incomplete on a continuation page`() = runTest {
+        val mockEngine = MockEngine { request ->
+            val query = (request.body as TextContent).text
+            val content = when {
+                "workloadId" in query -> """{"data":{"node":{"id":"app-1","vulnerabilityCoverage":{"status":"PENDING"},
                   "vulnerabilities":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}
                 }}}"""
+                "JobVulnerabilitiesForTeam" in query -> emptyTeamResponse
+                else -> workloadWithMoreVulnerabilitiesResponse
             }
             respond(ByteReadChannel(content), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         }
 
         val client = NaisApiClient(createTestHttpClient(mockEngine), "https://api.nais.io", tokenFile.absolutePath)
 
-        val error = assertFailsWith<NaisApiException> {
-            client.getVulnerabilitiesForTeam("test-team")
-        }
-        assertTrue(error.message.orEmpty().contains("PENDING"))
-        assertEquals(2, requestCount.get())
+        val workload = client.getVulnerabilitiesForTeam("test-team").teams.single().workloads.single { it.id == "app-1" }
+        assertFalse(workload.vulnerabilityScanComplete)
+        assertTrue(workload.vulnerabilities.isEmpty())
     }
 
     @Test

@@ -18,7 +18,8 @@ private fun mapWorkloadNode(
     workloadNode: GraphQLTypes.WorkloadNode,
     workloadType: String
 ): WorkloadData {
-    val vulnerabilities = workloadNode.vulnerabilities.nodes.map { vuln ->
+    val scanComplete = workloadNode.vulnerabilityCoverage.isScanned
+    val vulnerabilities = workloadNode.vulnerabilities.nodes.takeIf { scanComplete }.orEmpty().map { vuln ->
         VulnerabilityData(
             identifier = vuln.identifier,
             severity = vuln.severity,
@@ -39,6 +40,7 @@ private fun mapWorkloadNode(
         environment = workloadNode.deployments.nodes.firstOrNull()?.environmentName,
         ingressTypes = workloadNode.ingresses.map { it.type },
         createdAt = workloadNode.deployments.nodes.firstOrNull()?.createdAt,
-        vulnerabilities = vulnerabilities
+        vulnerabilities = vulnerabilities,
+        vulnerabilityScanComplete = scanComplete
     )
 }

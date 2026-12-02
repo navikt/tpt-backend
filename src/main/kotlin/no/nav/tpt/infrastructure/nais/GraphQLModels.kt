@@ -197,7 +197,9 @@ object GraphQLTypes {
     @Serializable
     data class VulnerabilityCoverage(
         val status: String
-    )
+    ) {
+        val isScanned: Boolean get() = status == "SCANNED"
+    }
 
     @Serializable
     data class Ingress(

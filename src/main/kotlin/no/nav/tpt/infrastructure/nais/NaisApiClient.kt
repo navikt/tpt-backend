@@ -153,7 +153,9 @@ class NaisApiClient(
     private suspend fun paginateVulnerabilities(
         workload: GraphQLTypes.WorkloadNode,
     ): GraphQLTypes.WorkloadNode {
-        requireScanned(workload.id, workload.vulnerabilityCoverage)
+        if (!isScanned(workload.id, workload.vulnerabilityCoverage)) {
+            return workload.withoutFindings(workload.vulnerabilityCoverage)
+        }
         val allVulns = workload.vulnerabilities.nodes.toMutableList()
         var vulnCursor = workload.vulnerabilities.pageInfo.endCursor
         var hasMoreVulns = workload.vulnerabilities.pageInfo.hasNextPage
@@ -196,7 +198,9 @@ class NaisApiClient(
             }
             val paginatedWorkload = response.data?.node?.takeIf { it.id == workload.id }
                 ?: throw NaisApiException("Workload ${workload.id} missing from vulnerability page response")
-            requireScanned(workload.id, paginatedWorkload.vulnerabilityCoverage)
+            if (!isScanned(workload.id, paginatedWorkload.vulnerabilityCoverage)) {
+                return workload.withoutFindings(paginatedWorkload.vulnerabilityCoverage)
+            }
             allVulns.addAll(paginatedWorkload.vulnerabilities.nodes)
             hasMoreVulns = paginatedWorkload.vulnerabilities.pageInfo.hasNextPage
             vulnCursor = paginatedWorkload.vulnerabilities.pageInfo.endCursor
@@ -210,11 +214,17 @@ class NaisApiClient(
         )
     }
 
-    private fun requireScanned(workloadId: String, coverage: GraphQLTypes.VulnerabilityCoverage) {
-        if (coverage.status != "SCANNED") {
-            throw NaisApiException("Incomplete vulnerability scan for workload $workloadId: ${coverage.status}")
-        }
+    private fun isScanned(workloadId: String, coverage: GraphQLTypes.VulnerabilityCoverage): Boolean {
+        if (coverage.isScanned) return true
+        logger.info("Skipping findings for workload $workloadId with incomplete vulnerability scan: ${coverage.status}")
+        return false
     }
+
+    private fun GraphQLTypes.WorkloadNode.withoutFindings(coverage: GraphQLTypes.VulnerabilityCoverage) =
+        copy(
+            vulnerabilityCoverage = coverage,
+            vulnerabilities = GraphQLTypes.Vulnerabilities(GraphQLTypes.PageInfo(false, null), emptyList())
+        )
 
     override suspend fun getTeamMembershipsForUser(email: String): List<String> {
         val response = getTeamMembershipsRaw(email)
