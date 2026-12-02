@@ -10,6 +10,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -401,43 +404,23 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                 """
                     {
                       "data": {
-                        "team": {
-                          "slug": "test-team",
-                          "applications": {
+                        "node": {
+                          "id": "app-1",
+                          "vulnerabilities": {
                             "pageInfo": {
                               "hasNextPage": false,
                               "endCursor": null
                             },
                             "nodes": [
                               {
-                                "id": "app-1",
-                                "name": "test-app",
-                                "ingresses": [],
-                                "deployments": {
-                                  "nodes": []
+                                "identifier": "CVE-2024-0002",
+                                "vulnerability": {
+                                  "description": "Second vuln",
+                                  "references": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0002"]
                                 },
-                                "image": {
-                                  "name": "test-app",
-                                  "tag": "1.0.0"
-                                },
-                                "vulnerabilities": {
-                                    "pageInfo": {
-                                      "hasNextPage": false,
-                                      "endCursor": null
-                                    },
-                                    "nodes": [
-                                      {
-                                        "identifier": "CVE-2024-0002",
-                                        "vulnerability": {
-                                          "description": "Second vuln",
-                                          "references": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0002"]
-                                        },
-                                        "severity": "MEDIUM",
-                                        "package": "test-package-2",
-                                        "suppression": null
-                                      }
-                                    ]
-                                }
+                                "severity": "MEDIUM",
+                                "package": "test-package-2",
+                                "suppression": null
                               }
                             ]
                           }
@@ -682,19 +665,20 @@ class NaisApiClientTeamVulnerabilitiesTest {
             val mockEngine =
                 MockEngine { request ->
                     requestCount.incrementAndGet()
-                    val graphqlRequest =
-                        Json.decodeFromString<TeamWorkloadVulnerabilitiesRequest>(
-                            request.body.toByteArray().decodeToString(),
-                        )
+                    val graphqlRequest = Json.parseToJsonElement(
+                        request.body.toByteArray().decodeToString()
+                    ).jsonObject
+                    val query = graphqlRequest.getValue("query").jsonPrimitive.content
+                    val variables = graphqlRequest.getValue("variables").jsonObject
                     val responseJson =
                         when {
-                            graphqlRequest.query == JOB_VULNERABILITIES_FOR_TEAM_QUERY -> {
+                            query == JOB_VULNERABILITIES_FOR_TEAM_QUERY -> {
                                 """{ "data": { "team": { "slug": "test-team",
                     "jobs": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [] }
                   }}}"""
                             }
 
-                            graphqlRequest.variables.vulnAfter == null -> {
+                            variables["vulnAfter"]?.jsonPrimitive?.contentOrNull == null -> {
                                 """
                     {
                       "data": { "team": { "slug": "test-team", "applications": {
@@ -725,30 +709,24 @@ class NaisApiClientTeamVulnerabilitiesTest {
                             }
 
                             else -> {
+                                val id = variables.getValue("workloadId").jsonPrimitive.content
+                                val identifier = when (id) {
+                                    "app-1" -> "CVE-2024-0003"
+                                    "app-2" -> "CVE-2024-0004"
+                                    else -> error("Unexpected workload: $id")
+                                }
+                                assertEquals(
+                                    "cursor-${id.removePrefix("app-")}",
+                                    variables.getValue("vulnAfter").jsonPrimitive.content
+                                )
                                 """
                     {
-                      "data": { "team": { "slug": "test-team", "applications": {
+                      "data": { "node": { "id": "$id", "vulnerabilities": {
                         "pageInfo": { "hasNextPage": false, "endCursor": null },
-                        "nodes": [
-                          { "id": "app-1", "name": "app-one", "ingresses": [], "deployments": { "nodes": [] },
-                            "image": { "name": "app-one", "tag": "1.0.0" },
-                            "vulnerabilities": {
-                              "pageInfo": { "hasNextPage": false, "endCursor": null },
-                              "nodes": [{ "identifier": "CVE-2024-0003",
-                                "vulnerability": { "description": "v3",
-                                  "references": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0003"] },
-                                "severity": "LOW", "package": "pkg", "suppression": null }]
-                            }},
-                          { "id": "app-2", "name": "app-two", "ingresses": [], "deployments": { "nodes": [] },
-                            "image": { "name": "app-two", "tag": "1.0.0" },
-                            "vulnerabilities": {
-                              "pageInfo": { "hasNextPage": false, "endCursor": null },
-                              "nodes": [{ "identifier": "CVE-2024-0004",
-                                "vulnerability": { "description": "v4",
-                                  "references": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0004"] },
-                                "severity": "LOW", "package": "pkg", "suppression": null }]
-                            }}
-                        ]
+                        "nodes": [{ "identifier": "$identifier",
+                          "vulnerability": { "description": "v",
+                            "references": ["https://nvd.nist.gov/vuln/detail/$identifier"] },
+                          "severity": "LOW", "package": "pkg", "suppression": null }]
                       }}}
                     }
                     """
@@ -824,24 +802,25 @@ class NaisApiClientTeamVulnerabilitiesTest {
                         dispatcher = StandardTestDispatcher(testScheduler)
                         addHandler { request ->
                             requestCount.incrementAndGet()
-                            val graphqlRequest =
-                                Json.decodeFromString<TeamWorkloadVulnerabilitiesRequest>(
-                                    request.body.toByteArray().decodeToString(),
-                                )
-                            val cursor = graphqlRequest.variables.vulnAfter
+                            val graphqlRequest = Json.parseToJsonElement(
+                                request.body.toByteArray().decodeToString()
+                            ).jsonObject
+                            val query = graphqlRequest.getValue("query").jsonPrimitive.content
+                            val variables = graphqlRequest.getValue("variables").jsonObject
+                            val cursor = variables["vulnAfter"]?.jsonPrimitive?.contentOrNull
                             val responseJson = when {
-                                graphqlRequest.query == JOB_VULNERABILITIES_FOR_TEAM_QUERY -> jobsResponse
+                                query == JOB_VULNERABILITIES_FOR_TEAM_QUERY -> jobsResponse
                                 cursor == null -> initialResponse
                                 else -> {
                                     val appId = cursor.removePrefix("cursor-").toInt()
                                     require(appId in 1..8)
+                                    assertEquals("app-$appId", variables.getValue("workloadId").jsonPrimitive.content)
                                     val current = inFlight.incrementAndGet()
                                     peakConcurrency.getAndUpdate { maxOf(it, current) }
                                     try {
                                         delay(100)
                                         val node = workloadNode(appId, false, null, "CVE-100$appId")
-                                        """{ "data": { "team": { "slug": "t", "applications": {
-                            "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [$node] } } } }"""
+                                        """{ "data": { "node": $node } }"""
                                     } finally {
                                         inFlight.decrementAndGet()
                                     }

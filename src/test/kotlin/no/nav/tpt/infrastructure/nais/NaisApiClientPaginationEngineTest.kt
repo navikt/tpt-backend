@@ -90,7 +90,6 @@ class NaisApiClientPaginationEngineTest {
             appId: String,
             vulnCursor: String?,
             cves: List<String>,
-            errors: String? = null,
         ): String {
             fun cursorJson(cursor: String?) =
                 """{ "hasNextPage": ${cursor != null}, "endCursor": ${cursor?.let { "\"$it\"" } ?: "null"} }"""
@@ -100,7 +99,6 @@ class NaisApiClientPaginationEngineTest {
             }
             return """
                 {
-                  ${errors?.let { "\"errors\": $it," } ?: ""}
                   "data": { "team": { "slug": "test-team", "applications": {
                     "pageInfo": ${cursorJson(workloadCursor)},
                     "nodes": [{
@@ -282,10 +280,7 @@ class NaisApiClientPaginationEngineTest {
         val mockEngine = MockEngine { _ ->
             val content = when (requestCount.incrementAndGet()) {
                 1 -> workloadWithMoreVulnerabilitiesResponse
-                else -> appPage(
-                    workloadCursor = null, appId = "app-1", vulnCursor = null, cves = listOf("CVE-2024-0002"),
-                    errors = """[{ "message": "partial failure", "path": ["team"] }]""",
-                )
+                else -> """{"errors":[{"message":"partial failure","path":["node"]}],"data":null}"""
             }
             respond(ByteReadChannel(content), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         }
@@ -298,7 +293,7 @@ class NaisApiClientPaginationEngineTest {
     }
 
     @Test
-    fun `should use the workload page cursor when paginating vulnerabilities beyond the first workload page`() =
+    fun `should fetch only the target node when paginating findings beyond the first workload page`() =
         runTest {
             val mockEngine = MockEngine { request ->
                 val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
@@ -308,8 +303,16 @@ class NaisApiClientPaginationEngineTest {
                 val content = when {
                     "JobVulnerabilitiesForTeam" in body.getValue("query").jsonPrimitive.content ->
                         """{"data":{"team":{"slug":"test-team","jobs":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"""
-                    workloadAfter == "w1" && vulnAfter == "v1" ->
-                        appPage(workloadCursor = null, appId = "app-2", vulnCursor = null, cves = listOf("CVE-2024-0002"))
+                    vulnAfter == "v1" -> {
+                        assertEquals(WORKLOAD_VULNERABILITIES_QUERY, body.getValue("query").jsonPrimitive.content)
+                        assertEquals("app-2", variables.getValue("workloadId").jsonPrimitive.content)
+                        assertEquals(null, workloadAfter)
+                        """{"data":{"node":{"id":"app-2","vulnerabilities":{
+                          "pageInfo":{"hasNextPage":false,"endCursor":null},
+                          "nodes":[{"identifier":"CVE-2024-0002","severity":"HIGH",
+                            "package":"pkg:maven/org.example/lib@1.0.0","vulnerability":null,"suppression":null}]
+                        }}}}"""
+                    }
                     workloadAfter == "w1" && vulnAfter == null ->
                         appPage(workloadCursor = null, appId = "app-2", vulnCursor = "v1", cves = listOf("CVE-2024-0001"))
                     workloadAfter == null && vulnAfter == null ->
@@ -324,6 +327,63 @@ class NaisApiClientPaginationEngineTest {
 
             val secondApp = result.teams.first().workloads.single { it.id == "app-2" }
             assertEquals(listOf("CVE-2024-0001", "CVE-2024-0002"), secondApp.vulnerabilities.map { it.identifier })
+        }
+
+    @Test
+    fun `should include suppressed findings and keep cursors scoped to sibling applications and jobs`() =
+        runTest {
+            listOf("applications", "jobs").forEach { workloadType ->
+                val continuationIds = mutableSetOf<String>()
+                val mockEngine = MockEngine { request ->
+                    val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    val query = body.getValue("query").jsonPrimitive.content
+                    val variables = body.getValue("variables").jsonObject
+                    val content = if ("node(id:" in query) {
+                        val id = variables.getValue("workloadId").jsonPrimitive.content
+                        assertEquals("cursor-$id", variables.getValue("vulnAfter").jsonPrimitive.content)
+                        continuationIds.add(id)
+                        val findings = if ("suppressed: INCLUDE" in query) {
+                            """[{"identifier":"CVE-2024-0002","severity":"HIGH",
+                              "package":"pkg:maven/org.example/lib@1.0.0","vulnerability":null,
+                              "suppression":{"state":"ACCEPTED_RISK"}}]"""
+                        } else {
+                            "[]"
+                        }
+                        """{"data":{"node":{"id":"$id","vulnerabilities":{
+                          "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":$findings
+                        }}}}"""
+                    } else {
+                        val connection = if ("ApplicationVulnerabilitiesForTeam" in query) "applications" else "jobs"
+                        val nodes = if (connection == workloadType) {
+                            assertTrue("suppressed: INCLUDE" in query)
+                            (1..2).joinToString(",") { id ->
+                                """{"id":"$workloadType-$id","name":"workload-$id","deployments":{"nodes":[]},
+                                  "image":{"name":"img","tag":"1.0"},"vulnerabilities":{
+                                    "pageInfo":{"hasNextPage":true,"endCursor":"cursor-$workloadType-$id"},
+                                    "nodes":[{"identifier":"CVE-2024-0001","severity":"HIGH",
+                                      "package":"pkg:maven/org.example/lib@1.0.0","vulnerability":null,"suppression":null}]
+                                }}"""
+                            }
+                        } else {
+                            ""
+                        }
+                        """{"data":{"team":{"slug":"test-team","$connection":{
+                          "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[$nodes]
+                        }}}}"""
+                    }
+                    respond(ByteReadChannel(content), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+
+                val client = NaisApiClient(createTestHttpClient(mockEngine), "https://api.nais.io", tokenFile.absolutePath)
+                val workloads = client.getVulnerabilitiesForTeam("test-team").teams.single().workloads
+
+                assertEquals(setOf("$workloadType-1", "$workloadType-2"), continuationIds)
+                assertEquals(2, workloads.size)
+                workloads.forEach { workload ->
+                    assertEquals(2, workload.vulnerabilities.size)
+                    assertTrue(workload.vulnerabilities.single { it.identifier == "CVE-2024-0002" }.suppressed)
+                }
+            }
         }
 
     @Test

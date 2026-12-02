@@ -4,7 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 const val APP_VULNERABILITIES_FOR_TEAM_QUERY = $$"""
-query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloadAfter: Cursor, $vulnFirst: Int = 50, $vulnAfter: Cursor) {
+query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloadAfter: Cursor, $vulnFirst: Int = 50) {
   team(slug: $team) {
     slug
     applications(first: $workloadFirst, after: $workloadAfter) {
@@ -29,7 +29,7 @@ query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, 
           name
           tag
         }
-        vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter) {
+        vulnerabilities: vulnerabilityFindings(first: $vulnFirst, filter: {suppressed: INCLUDE}) {
           pageInfo {
             hasNextPage
             endCursor
@@ -54,7 +54,7 @@ query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, 
 """
 
 const val JOB_VULNERABILITIES_FOR_TEAM_QUERY = $$"""
-query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloadAfter: Cursor, $vulnFirst: Int = 50, $vulnAfter: Cursor) {
+query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloadAfter: Cursor, $vulnFirst: Int = 50) {
   team(slug: $team) {
     slug
     jobs(first: $workloadFirst, after: $workloadAfter) {
@@ -76,7 +76,7 @@ query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloa
           name
           tag
         }
-        vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter) {
+        vulnerabilities: vulnerabilityFindings(first: $vulnFirst, filter: {suppressed: INCLUDE}) {
           pageInfo {
             hasNextPage
             endCursor
@@ -92,6 +92,34 @@ query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloa
             suppression {
               state
             }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+const val WORKLOAD_VULNERABILITIES_QUERY = $$"""
+query WorkloadVulnerabilities($workloadId: ID!, $vulnFirst: Int = 50, $vulnAfter: Cursor!) {
+  node(id: $workloadId) {
+    id
+    ... on Workload {
+      vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter, filter: {suppressed: INCLUDE}) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          identifier: vulnerabilityIdentifier
+          vulnerability {
+            description
+            references
+          }
+          severity
+          package: purl
+          suppression {
+            state
           }
         }
       }
@@ -236,8 +264,35 @@ data class TeamWorkloadVulnerabilitiesRequest(
         val team: String,
         val workloadFirst: Int = 50,
         val workloadAfter: String? = null,
-        val vulnFirst: Int = 50,
-        val vulnAfter: String? = null
+        val vulnFirst: Int = 50
+    )
+}
+
+@Serializable
+data class WorkloadVulnerabilitiesRequest(
+    val query: String,
+    val variables: Variables
+) {
+    @Serializable
+    data class Variables(
+        val workloadId: String,
+        val vulnAfter: String,
+        val vulnFirst: Int = 50
+    )
+}
+
+@Serializable
+data class WorkloadVulnerabilitiesResponse(
+    val data: Data? = null,
+    val errors: List<GraphQLTypes.GraphQLError>? = null
+) {
+    @Serializable
+    data class Data(val node: Workload?)
+
+    @Serializable
+    data class Workload(
+        val id: String,
+        val vulnerabilities: GraphQLTypes.Vulnerabilities
     )
 }
 
