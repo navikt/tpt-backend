@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v6.1.0
+      - uses: actions/setup-java@v6.3.0
         with:
           java-version: 25
           distribution: temurin
@@ -27,7 +27,7 @@ jobs:
       - name: Test & build
         run: ./gradlew test installDist
       - name: Build & push docker image + SBOM
-        uses: nais/docker-build-push@v0
+        uses: nais/docker-build-push@v1
         id: docker-push
         with:
           team: appsec
@@ -76,6 +76,6 @@ jobs:
           format: 'sarif'
           scanners: 'secret'
           output: 'trivy.sarif'
-      - uses: github/codeql-action/upload-sarif@v4.39.1
+      - uses: github/codeql-action/upload-sarif@v4.39.4
         with:
           sarif_file: 'trivy.sarif'

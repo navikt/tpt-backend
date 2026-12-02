@@ -11,7 +11,7 @@ metadata from a wide range of sources. It calculates a risk score (0–100 addit
 vulnerability and returns a prioritized list to the user.
 
 **Risk scoring**: 5 weighted categories — Severity (0–25), Exploitation Evidence (0–30), Exposure (0–25),
-Environment (0–15), Actionability (0–10). Suppressed vulnerabilities score ×0.2.
+Environment (0–15), Actionability (0–10). Suppressed vulnerabilities are excluded from the list.
 Priority buckets: CRITICAL ≥75, HIGH ≥50, MEDIUM ≥25, LOW <25.
 
 The project runs both locally for development/testing and in a serverless environment (GCP) for production.
@@ -19,11 +19,15 @@ Docker images use distroless bases. Prefer testcontainers over mocking where pra
 
 ## Integrations
 
-- **Nais API GraphQL**: Fetch vulnerability data and application ingresses
+- **Nais API GraphQL**: Sync per-team vulnerability data and application ingresses to PostgreSQL; resolve user team membership
 - **Entra ID**: Fetch username from access token claim
 - **GCVE (db.gcve.eu)**: Single enrichment source for all CVE metadata — KEV status, EPSS scores, SSVC,
   CVSS, exploit/patch references, ransomware campaign signal, affected products. Replaces standalone
   CISA KEV and EPSS integrations.
+- **GitHub (Fix with Copilot)**: GitHub App user authorization (OAuth + PKCE) on every request; the user
+  access token is used once to start a Copilot task via the Agent Tasks API
+  (`X-GitHub-Api-Version: 2026-03-10`) and then revoked. Only the App's client ID and secret are used — no
+  installation token, private key, webhooks or polling. Dedup state lives in `copilot_remediations`.
 
 ## Key Architectural Principles
 
@@ -31,6 +35,10 @@ Docker images use distroless bases. Prefer testcontainers over mocking where pra
 - **Dependency Injection**: Ktor lambda-based DI
 - **Single Responsibility**: Each class has one clear purpose
 - **Interface Segregation**: Small, focused interfaces
+- **Vulnerability reads**: Enrichment reads active rows from `VulnerabilityRepository`, groups by team/workload,
+  and scores them with `VulnerabilityRiskAssessor`. Database failures propagate to 500 Problem Details.
+- **Stale-team sync**: Enrichment and `SecurityStatusService` share one injected `StaleTeamSyncTrigger`,
+  called after successful reads with the requested teams and teams containing data.
 
 ## Technology Stack
 

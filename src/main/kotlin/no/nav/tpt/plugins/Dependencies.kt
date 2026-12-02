@@ -18,7 +18,6 @@ import no.nav.tpt.domain.user.AdminAuthorizationService
 import no.nav.tpt.domain.user.UserContextService
 import no.nav.tpt.domain.vulnerability.SlaConfig
 import no.nav.tpt.domain.vulnerability.SlaPolicy
-import no.nav.tpt.domain.vulnerability.VulnerabilityDataService
 import no.nav.tpt.domain.vulnerability.VulnerabilityRepository
 import no.nav.tpt.infrastructure.securitystatus.SecurityStatusService
 import no.nav.tpt.infrastructure.securitystatus.WorkloadRepositoryImpl
@@ -47,6 +46,10 @@ import no.nav.tpt.infrastructure.github.GitHubRepository
 import no.nav.tpt.infrastructure.github.GitHubRepositoryImpl
 import no.nav.tpt.infrastructure.github.GitHubVulnerabilityService
 import no.nav.tpt.infrastructure.github.GitHubVulnerabilityServiceImpl
+import no.nav.tpt.infrastructure.github.copilot.CopilotAgentTasksClientImpl
+import no.nav.tpt.infrastructure.github.copilot.CopilotRemediationRepositoryImpl
+import no.nav.tpt.infrastructure.github.copilot.CopilotRemediationService
+import no.nav.tpt.infrastructure.github.copilot.GitHubUserAuthClientImpl
 import no.nav.tpt.infrastructure.nais.NaisApiClient
 import no.nav.tpt.infrastructure.nais.NaisApiService
 import no.nav.tpt.infrastructure.sse.SseEventBus
@@ -57,7 +60,6 @@ import no.nav.tpt.infrastructure.teamkatalogen.TeamkatalogenService
 import no.nav.tpt.infrastructure.teamkatalogen.TeamkatalogenServiceImpl
 import no.nav.tpt.infrastructure.user.AdminAuthorizationServiceImpl
 import no.nav.tpt.infrastructure.user.UserContextServiceImpl
-import no.nav.tpt.infrastructure.vulnerability.DatabaseVulnerabilityService
 import no.nav.tpt.infrastructure.vulnerability.VulnerabilityDataSyncJob
 import no.nav.tpt.infrastructure.vulnerability.VulnerabilityRepositoryImpl
 import no.nav.tpt.infrastructure.vulnerability.VulnerabilitySearchService
@@ -91,6 +93,7 @@ class Dependencies(
     val sseEventLogListener: SseEventLogListener?,
     val dataCollector: DataCollector,
     val gitHubDataCollector: GitHubDataCollector,
+    val copilotRemediationService: CopilotRemediationService,
 )
 
 val DependenciesKey = AttributeKey<Dependencies>("Dependencies")
@@ -142,8 +145,8 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
     val dataCollectorRepository = DataCollectorRepositoryImpl(database)
 
     val slaPolicy = SlaPolicy(SlaConfig(
-        criticalWorkdays = config.slaCriticalWorkdays,
-        nonCriticalMonths = config.slaNonCriticalMonths,
+        criticalDays = config.slaCriticalDays,
+        nonCriticalDays = config.slaNonCriticalDays,
     ))
 
     val vulnerabilityRepository: VulnerabilityRepository = VulnerabilityRepositoryImpl(slaPolicy)
@@ -168,7 +171,7 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
         ),
     )
 
-    val vulnerabilityDataService: VulnerabilityDataService = DatabaseVulnerabilityService(
+    val staleTeamSyncTrigger = StaleTeamSyncTrigger(
         vulnerabilityRepository = vulnerabilityRepository,
         vulnerabilityTeamSyncService = vulnerabilityTeamSyncService,
         backgroundScope = CoroutineScope(application.coroutineContext + Dispatchers.IO),
@@ -184,9 +187,10 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
     val riskAssessor = VulnerabilityRiskAssessor(gcveRepository, riskScorer)
 
     val vulnService = VulnerabilityEnrichmentServiceImpl(
-        vulnerabilityDataService = vulnerabilityDataService,
+        vulnerabilityRepository = vulnerabilityRepository,
         userContextService = userContextService,
         riskAssessor = riskAssessor,
+        staleTeamSyncTrigger = staleTeamSyncTrigger,
     )
 
     val gitHubVulnerabilityService = GitHubVulnerabilityServiceImpl(
@@ -202,17 +206,13 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
         adminReportRepository = adminReportRepository,
     )
 
-    val vulnerabilitySearchService = VulnerabilitySearchService(vulnerabilityRepository, slaPolicy)
+    val vulnerabilitySearchService = VulnerabilitySearchService(vulnerabilityRepository)
 
     val securityStatusService = SecurityStatusService(
         vulnerabilityRepository = vulnerabilityRepository,
         workloadRepository = workloadRepository,
         evaluator = SecurityStatusEvaluator(slaPolicy, config.securityStatus),
-        staleTeamSyncTrigger = StaleTeamSyncTrigger(
-            vulnerabilityRepository,
-            vulnerabilityTeamSyncService,
-            CoroutineScope(application.coroutineContext + Dispatchers.IO),
-        ),
+        staleTeamSyncTrigger = staleTeamSyncTrigger,
         config = config.securityStatus,
     )
 
@@ -225,6 +225,20 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
 
     val gitHubDataCollector =
         RealGitHubDataCollector(httpClient = httpClient, naisTokenEndpoint = config.naisTokenRetrievalEndpoint)
+
+    val copilotRemediationService = CopilotRemediationService(
+        authClient = config.copilotRemediation?.let { GitHubUserAuthClientImpl(httpClient, it) },
+        tasksClient = CopilotAgentTasksClientImpl(
+            httpClient,
+            config.copilotRemediation?.gitHubApiUrl ?: "https://api.github.com",
+        ),
+        remediationRepository = CopilotRemediationRepositoryImpl(database),
+        userContextService = userContextService,
+        gitHubRepository = gitHubRepository,
+        vulnerabilityRepository = vulnerabilityRepository,
+        gitHubVulnerabilityService = gitHubVulnerabilityService,
+        vulnerabilityEnrichmentService = vulnService,
+    )
 
     val dependencies = Dependencies(
         appConfig = config,
@@ -252,6 +266,7 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
         sseEventLogListener = sseEventLogListener,
         dataCollector = dataCollector,
         gitHubDataCollector = gitHubDataCollector,
+        copilotRemediationService = copilotRemediationService,
     )
 
     application.attributes.put(DependenciesKey, dependencies)

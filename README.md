@@ -1,8 +1,8 @@
 # Titt-På-Ting Backend
 
 API to help developers prioritize which security issues to fix first.
-Fetches vulnerability data from Nais, enriches with external data, and returns prioritized results.
-The API uses the preferred_username claim of a valid bearer token to fetch vulnerability data for the user's teams. 
+Reads stored Nais vulnerability data from PostgreSQL, enriches it with external data, and returns prioritized results.
+The API uses the preferred_username claim of a valid bearer token to fetch vulnerability data for the user's teams.
 User Role is set depending on how the user is linked to one or more namespaces.
 
 ## Project Structure
@@ -12,6 +12,7 @@ src/main/kotlin/no/nav/tpt/
 ├── domain/                                    # Core business logic and interfaces
 │   ├── admin/                                 # Admin overview and reporting interfaces
 │   ├── github/                                # GitHub vulnerability domain models
+│   ├── remediation/                           # "Fix with Copilot" request/response models
 │   ├── risk/                                  # Risk scoring — additive point model (0–100), 5 factor calculators
 │   │   └── factors/                           # SeverityCalculator, ExploitationEvidenceCalculator, ExposureCalculator, EnvironmentCalculator, ActionabilityCalculator
 │   ├── user/                                  # User context and role management interfaces
@@ -24,9 +25,10 @@ src/main/kotlin/no/nav/tpt/
 │   ├── database/                              # Database factory and connection management
 │   ├── datacollector/                         # Triggers on-demand data collection from the external tpt-data-collector service
 │   ├── github/                                # GitHub repository metadata and vulnerability service
+│   │   └── copilot/                           # GitHub App OAuth, Copilot Agent Tasks client, prompt builder, remediation service
 │   ├── nais/                                  # Nais GraphQL API client for vulnerability data
 │   ├── gcve/                                  # GCVE (db.gcve.eu) CVE enrichment — KEV, EPSS, SSVC, CVSS (PostgreSQL-backed)
-│   ├── enrichment/                            # Vulnerability enrichment; VulnerabilityRiskAssessor scores Nais and GitHub vulns (GCVE + VEX)
+│   ├── enrichment/                            # Repository-backed reads; VulnerabilityRiskAssessor scores Nais and GitHub vulns (GCVE + VEX)
 │   ├── sse/                                   # ServerSent Event classes EventBus and models.
 │   ├── teamkatalogen/                         # Team membership data from Teamkatalogen API
 │   ├── user/                                  # User role determination based on team membership
@@ -41,6 +43,7 @@ src/main/kotlin/no/nav/tpt/
 ├── routes/                                    # HTTP API endpoints
 │   ├── AdminRoutes.kt                         # Admin query and overview endpoints
 │   ├── ConfigRoutes.kt                        # Risk factor documentation endpoint
+│   ├── CopilotRemediationRoutes.kt            # "Fix with Copilot" endpoints (`/remediations/copilot`)
 │   ├── DataCollectorRoutes.kt                 # On-demand data collection trigger endpoint
 │   ├── DataCollectorCallbackRoutes.kt         # Callbacks from tpt-data-collector (`/callbacks/*`, M2M only)
 │   ├── HealthRoutes.kt                        # Liveness and readiness probes
@@ -77,10 +80,10 @@ src/test/                                      # Test suite mirroring main struc
 - `NAIS_TOKEN_ENDPOINT` - Nais token endpoint used by the data collector's token exchange (default: `DoesNotMatterOutsideOfCluster`)
 - `NAIS_CLUSTER_NAME` - Nais cluster name, used to target the data collector service (default: `dev-gcp`)
 - `ADMIN_GROUPS` - Comma-separated Entra ID group IDs granted admin access
-- `SLA_CRITICAL_WORKDAYS` - SLA deadline for critical vulnerabilities, in workdays (default: `1`)
-- `SLA_NON_CRITICAL_MONTHS` - SLA deadline for non-critical vulnerabilities, in months (default: `3`)
-- `DEPLOY_MAX_AGE_DAYS` - Maximum days between deployments for security status maintenance (default: `60`)
-- `SECURITY_STATUS_RED_WORKDAYS` - Workdays overdue before the exposed status turns red (default: `5`)
+- `SLA_CRITICAL_DAYS` - SLA deadline for critical vulnerabilities, in calendar days (default: `7`)
+- `SLA_NON_CRITICAL_DAYS` - SLA deadline for non-critical vulnerabilities, in calendar days (default: `60`)
+- `DEPLOY_MAX_AGE_DAYS` - Maximum calendar days between deployments for security status maintenance (default: `60`)
+- `SECURITY_STATUS_RED_DAYS` - Calendar days overdue before the exposed status turns red (default: `5`)
 - `SECURITY_STATUS_MAINTENANCE_YELLOW_RATIO` - Share of up-to-date apps required for yellow maintenance (default: `0.75`)
 - `SECURITY_STATUS_TREND_WINDOW_DAYS` - Window for comparing new and resolved vulnerabilities (default: `30`)
 - `SECURITY_STATUS_TREND_STABLE_RATIO` - Relative difference treated as a stable trend (default: `0.05`)
@@ -90,6 +93,9 @@ src/test/                                      # Test suite mirroring main struc
 - `ELECTOR_GET_URL` - Kubernetes leader election URL (auto-injected by Nais)
 - `GCVE_API_URL` - GCVE API URL (default: `https://db.gcve.eu/api`)
 - `GCVE_API_KEY` - GCVE API key for per-key rate bucket (optional)
+- `GITHUB_APP_CLIENT_ID` - Client ID of the GitHub App used for "Fix with Copilot" (the feature is disabled when unset)
+- `GITHUB_APP_CLIENT_SECRET` - Client secret of the same GitHub App (the feature is disabled when unset)
+- `GITHUB_APP_REDIRECT_URI` - OAuth callback URL (default: `https://tpt.nav.no/api/github/copilot/callback`)
 
 ## Running Locally
 
@@ -130,7 +136,28 @@ Docker must be running — tests use testcontainers to spin up PostgreSQL.
 - **Nais API** - Vulnerability data and application metadata (on-demand & scheduled sync to PostgreSQL twice daily)
 - **GCVE (db.gcve.eu)** - Single enrichment source for all CVE metadata: KEV status, EPSS scores, SSVC, CVSS, exploit/patch references, affected products (PostgreSQL-backed, incremental sync every 2 hours + targeted miss-path fetches)
 - **PostgreSQL LISTEN/NOTIFY** - Durable SSE event log shared across backend pods; notifications carry event IDs only, and each pod reads the event payload from PostgreSQL
-- **tpt-data-collector** - External service triggered on demand (`POST /datacollector`) via Entra ID token exchange to collect fresh data for a user's teams. Results arrive through authenticated `POST /callbacks/*` endpoints (GitHub vulnerability data, check results, GitHub sync started/complete).
+- **tpt-data-collector** - External service triggered on demand (`POST /datacollector`) via Entra ID token exchange to collect fresh data for a user's teams. Results arrive through authenticated `POST /callbacks/*` endpoints (GitHub vulnerability data, check results, GitHub sync started/complete). Check callbacks accept `nameWithOwner` or the legacy `repoName` field.
+Collector repository names are stored and returned as `owner/repository`. Legacy bare names are interpreted as `navikt/<repository>`; names already containing an owner are preserved.
+
+### Fix with Copilot
+
+Users can start a Copilot cloud agent task
+for a vulnerability in a repository their team owns. TPT never clones repositories.
+
+1. `POST /remediations/copilot` resolves the vulnerability from the user's own data, rejects it when a
+   Dependabot PR exists and returns a GitHub App authorize URL (OAuth with PKCE, single-use state).
+   GitHub redirects to `https://tpt.nav.no/api/github/copilot/callback`, the only path tpt-frontend exposes on
+   `tpt.nav.no` (excluded from autoLogin). It forwards `code` and `state` to `tpt.ansatt.nav.no`, where the
+   user's Entra session is available.
+2. `POST /remediations/copilot/callback` exchanges the code for a short-lived user access token, starts a task
+   through the Agent Tasks API (`create_pull_request: true`) and revokes the token. Tokens are never stored.
+3. One row per repository, vulnerability and version-independent package identity in `copilot_remediations`
+   prevents duplicate tasks, also across GitHub and Nais workload data. A new task is only started if the previous
+   one is confirmed failed, cancelled or timed out. If task creation fails without a definitive GitHub rejection,
+   the claim is kept and a later attempt adopts a task created in the claim window instead of starting another.
+
+Requires a GitHub App with the repository permission "Agent tasks" (read and write) installed on the
+repositories, and a Copilot Business or Enterprise seat for the user.
 
 ### Data Persistence Strategy
 
@@ -138,7 +165,9 @@ All external data sources are cached in PostgreSQL with staleness tracking:
 
 **Vulnerability Tracking:**
 - Synced at 6am and 6pm Oslo time from Nais API by the elected leader
-- On user request, stale teams sync in the background on the serving pod; a PostgreSQL sync lock prevents duplicate work across pods
+- Enrichment reads active vulnerability rows directly from the repository and groups them by team and workload
+- Vulnerability and security-status reads share one stale-team sync trigger; stale teams sync in the background on the serving pod, with a PostgreSQL sync lock preventing duplicate work across pods
+- Failed vulnerability reads return 500 Problem Details, not an empty success response, for both user and admin per-team endpoints
 - `team_sync_started` and `team_sync_complete` signals are recorded in PostgreSQL for each successful team sync
 - **Two-table structure** for efficiency:
   - `cves` - CVE reference data (stored once per CVE)
@@ -153,6 +182,7 @@ Backfill and single-record enrichment only fetch `CVE-` IDs; RHSA, PYSEC and GHS
 **SSE Events (`GET /events`, authenticated):**
 - `team_sync_started` — backend is fetching fresh vulnerability data for a team
 - `team_sync_complete` — team data is updated and ready to fetch
+- `team_sync_failed` — team sync failed or was cancelled; the latest data may not be available
 - `gcve_sync_complete` — GCVE incremental sync finished
 - `github_vuln_sync_started` and `github_vuln_sync_complete` — GitHub vulnerability data collection progress
 - Events include an SSE `id`; reconnecting with `Last-Event-ID` replays retained events (about one hour)

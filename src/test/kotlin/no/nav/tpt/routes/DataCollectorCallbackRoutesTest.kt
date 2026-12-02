@@ -123,6 +123,45 @@ class DataCollectorCallbackRoutesTest {
     }
 
     @Test
+    fun `should return 204 when check results use nameWithOwner`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+
+        val response = client.post("/callbacks/checks") {
+            header(HttpHeaders.Authorization, "Bearer collector-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"nameWithOwner": "other/app", "repoOwners": ["team-a"], "results": []}""")
+        }
+
+        assertEquals(HttpStatusCode.NoContent, response.status)
+    }
+
+    @Test
+    fun `should return 400 when check results omit both repository name fields`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+
+        val response = client.post("/callbacks/checks") {
+            header(HttpHeaders.Authorization, "Bearer collector-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"repoOwners": ["team-a"], "results": []}""")
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+    }
+
+    @Test
+    fun `should return 400 when nameWithOwner is blank`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+
+        val response = client.post("/callbacks/checks") {
+            header(HttpHeaders.Authorization, "Bearer collector-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"nameWithOwner": " ", "repoOwners": ["team-a"], "results": []}""")
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+    }
+
+    @Test
     fun `should return 400 when required fields are missing`() = testApplication {
         application { testModule(tokenIntrospectionService = dataCollectorToken) }
 
@@ -146,5 +185,32 @@ class DataCollectorCallbackRoutesTest {
         }
 
         assertEquals(HttpStatusCode.BadRequest, response.status)
+    }
+
+    @Test
+    fun `should return 404 when deletion is attempted for a non-existing repo`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+        val response = client.delete("/callbacks/checks?repoWithOwner=somerepo") {
+            header(HttpHeaders.Authorization, "Bearer data-collector")
+        }
+        assertEquals(HttpStatusCode.NotFound, response.status)
+    }
+
+    @Test
+    fun `a default repo owner is added when missing for checks deletion`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+        val response = client.delete("/callbacks/checks?repoWithOwner=yolo") {
+            header(HttpHeaders.Authorization, "Bearer data-collector")
+        }
+        assertEquals(HttpStatusCode.NoContent, response.status)
+    }
+
+    @Test
+    fun `all is good if repo owner is present for checks deletion`() = testApplication {
+        application { testModule(tokenIntrospectionService = dataCollectorToken) }
+        val response = client.delete("/callbacks/checks?repoWithOwner=navikt/yolo") {
+            header(HttpHeaders.Authorization, "Bearer data-collector")
+        }
+        assertEquals(HttpStatusCode.NoContent, response.status)
     }
 }

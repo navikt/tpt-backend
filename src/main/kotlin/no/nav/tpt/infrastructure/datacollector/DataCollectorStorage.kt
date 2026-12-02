@@ -13,9 +13,13 @@ import no.nav.tpt.infrastructure.datacollector.DataCollectorChecks.id
 import no.nav.tpt.infrastructure.datacollector.DataCollectorChecks.repo
 import no.nav.tpt.infrastructure.datacollector.DataCollectorChecks.result
 import no.nav.tpt.infrastructure.datacollector.DataCollectorChecks.severity
+import no.nav.tpt.infrastructure.datacollector.DataCollectorChecks.suppressed
 import no.nav.tpt.infrastructure.datacollector.DataCollectorChecks.updatedAt
 import no.nav.tpt.infrastructure.datacollector.DatacollectorCheckFailureReasons.checkId
 import no.nav.tpt.infrastructure.datacollector.DatacollectorRepoOwners.owner
+import no.nav.tpt.infrastructure.datacollector.PreservationMode.KEEP_SUPPRESSION
+import no.nav.tpt.infrastructure.datacollector.PreservationMode.OVERWRITE_SUPPRESSION
+import no.nav.tpt.infrastructure.github.normalizeGitHubRepositoryName
 import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.ReferenceOption.CASCADE
 import org.jetbrains.exposed.v1.core.Table
@@ -31,8 +35,13 @@ import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 
 private val ulid = ULID()
+
+enum class PreservationMode {
+    KEEP_SUPPRESSION, OVERWRITE_SUPPRESSION
+}
 
 object DataCollectorChecks : IdTable<String>("datacollector_checks") {
     val checkName = text("check_name")
@@ -41,6 +50,7 @@ object DataCollectorChecks : IdTable<String>("datacollector_checks") {
     val repo = text("repo")
     val result = text("result")
     val updatedAt = timestamp("updated_at").default(Instant.now().truncatedTo(ChronoUnit.MILLIS))
+    val suppressed = bool("suppressed").default(false)
 
     init {
         uniqueIndex(repo, checkName)
@@ -64,19 +74,22 @@ object DatacollectorRepoOwners : Table("datacollector_repo_owners") {
 }
 
 interface DatacollectorRepository {
-    suspend fun insert(checks: CheckResultsForRepo)
+    suspend fun insert(checks: CheckResultsForRepo, preservationMode: PreservationMode = KEEP_SUPPRESSION)
     suspend fun allForOwner(teamSlugs: List<String>): List<CheckResultsForRepo>
+    suspend fun setSuppression(repo: String, checkName: String, suppressed: Boolean)
+    suspend fun deleteChecksFor(repo: String): Int
 }
 
 class DataCollectorRepositoryImpl(private val database: Database) : DatacollectorRepository {
     private suspend fun <T> dbQuery(block: suspend () -> T): T =
         suspendTransaction(db = database) { block() }
 
-    override suspend fun insert(checks: CheckResultsForRepo) {
+    override suspend fun insert(checks: CheckResultsForRepo, preservationMode: PreservationMode) {
+        val repositoryName = normalizeGitHubRepositoryName(checks.repoName)
         transaction(database) {
             checks.results.forEach { check ->
                 val existingIds = DataCollectorChecks.selectAll().where {
-                    repo eq checks.repoName and(checkName eq check.name)
+                    repo eq repositoryName and(checkName eq check.name)
                 }.map { row ->
                     row[DataCollectorChecks.id].value
                 }
@@ -86,17 +99,18 @@ class DataCollectorRepositoryImpl(private val database: Database) : Datacollecto
                 }
             }
 
-            val insertedChecks = DataCollectorChecks.batchInsert(
-                data = checks.results
-            ) { checkResult ->
+            val insertedChecks = DataCollectorChecks.batchInsert(data = checks.results) { checkResult ->
                 val rowId = ulid.nextValue()
                 this[DataCollectorChecks.id] = rowId.toString()
                 this[checkName] = checkResult.name
                 this[description] = checkResult.desc
                 this[severity] = checkResult.severity.toString()
-                this[repo] = checks.repoName
+                this[repo] = repositoryName
                 this[result] = checkResult.javaClass.simpleName
                 this[updatedAt] = checkResult.whenChecked.toJavaInstant().truncatedTo(ChronoUnit.MILLIS)
+                if (preservationMode == OVERWRITE_SUPPRESSION) {
+                    this[suppressed] = checkResult.suppressed
+                }
             }.associate { row ->
                 row[checkName] to row[DataCollectorChecks.id].value
             }
@@ -148,11 +162,12 @@ class DataCollectorRepositoryImpl(private val database: Database) : Datacollecto
             .map {
                 val checkResult = if (it[result] == AllGood::class.java.simpleName) {
                         AllGood(name = it[checkName], desc = it[description] ?: "n/a", severity = Severity.valueOf(it[severity] ?: "UNKNOWN"),
-                            whenChecked = it[updatedAt].truncatedTo(ChronoUnit.MILLIS).toKotlinInstant())
+                            whenChecked = it[updatedAt].truncatedTo(ChronoUnit.MILLIS).toKotlinInstant(), suppressed = it[suppressed])
                     } else {
                         val reasons = reasonMapping[it[id].value] ?: emptyList()
                         NeedsWork(name = it[checkName], desc = it[description] ?: "n/a", severity = Severity.valueOf(it[severity] ?: "UNKNOWN"),
-                            whenChecked = it[updatedAt].truncatedTo(ChronoUnit.MILLIS).toKotlinInstant(), reasons = reasons)
+                            whenChecked = it[updatedAt].truncatedTo(ChronoUnit.MILLIS).toKotlinInstant(), reasons = reasons,
+                            suppressed = it[suppressed])
                     }
                 CheckResultWithId(it[id].value, it[repo], checkResult)
             }
@@ -160,9 +175,20 @@ class DataCollectorRepositoryImpl(private val database: Database) : Datacollecto
             .map { (k, v) -> CheckResultsForRepo(k, ownerMapping[v[0].id] ?: emptyList(), v.toRegularCheckResults()) }
     }
 
+    override suspend fun setSuppression(repo: String, checkName: String, suppressed: Boolean) {
+        dbQuery {
+            DataCollectorChecks.update({ DataCollectorChecks.repo eq repo and (DataCollectorChecks.checkName eq checkName) }) {
+                it[this.suppressed] = suppressed
+            }
+        }
+    }
+
+    override suspend fun deleteChecksFor(repo: String) = dbQuery {
+            DataCollectorChecks.deleteWhere { DataCollectorChecks.repo eq repo }
+        }
+
 }
 
 private data class CheckResultWithId(val id: String, val repo: String, val checkResult: CheckResult)
 
 private fun List<CheckResultWithId>.toRegularCheckResults() = this.map { it.checkResult }
-

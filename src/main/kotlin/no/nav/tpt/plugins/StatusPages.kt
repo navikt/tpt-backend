@@ -13,10 +13,13 @@ import no.nav.tpt.domain.ProblemDetail
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("no.nav.tpt.plugins.StatusPages")
+private const val INTERNAL_SERVER_ERROR_DETAIL = "An unexpected error occurred while processing the request."
 
 class BadRequestException(message: String) : Exception(message)
 class UnauthorizedException(message: String) : Exception(message)
 class ForbiddenException(message: String) : Exception(message)
+class NotFoundException(message: String) : Exception(message)
+class ConflictException(message: String) : Exception(message)
 class ServiceUnavailableException(message: String) : Exception(message)
 class InternalServerException(val context: String, cause: Throwable) : Exception("$context: ${cause.message}", cause)
 class NaisApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -88,6 +91,32 @@ fun Application.configureStatusPages() {
             )
         }
 
+        exception<NotFoundException> { call, cause ->
+            call.respondProblem(
+                HttpStatusCode.NotFound,
+                ProblemDetail(
+                    type = "about:blank",
+                    title = "Not Found",
+                    status = HttpStatusCode.NotFound.value,
+                    detail = cause.message,
+                    instance = call.request.uri
+                )
+            )
+        }
+
+        exception<ConflictException> { call, cause ->
+            call.respondProblem(
+                HttpStatusCode.Conflict,
+                ProblemDetail(
+                    type = "about:blank",
+                    title = "Conflict",
+                    status = HttpStatusCode.Conflict.value,
+                    detail = cause.message,
+                    instance = call.request.uri
+                )
+            )
+        }
+
         exception<ServiceUnavailableException> { call, cause ->
             call.respondProblem(
                 HttpStatusCode.ServiceUnavailable,
@@ -123,7 +152,7 @@ fun Application.configureStatusPages() {
                     type = "about:blank",
                     title = "Internal Server Error",
                     status = HttpStatusCode.InternalServerError.value,
-                    detail = cause.message,
+                    detail = INTERNAL_SERVER_ERROR_DETAIL,
                     instance = call.request.uri
                 )
             )
@@ -131,6 +160,20 @@ fun Application.configureStatusPages() {
 
         exception<SerializationException> { call, cause ->
             logger.warn("Serialization error for request ${call.request.httpMethod.value} ${call.request.uri}", cause)
+            call.respondProblem(
+                HttpStatusCode.BadRequest,
+                ProblemDetail(
+                    type = "about:blank",
+                    title = "Bad Request",
+                    status = HttpStatusCode.BadRequest.value,
+                    detail = "Invalid request format: ${cause.message}",
+                    instance = call.request.uri
+                )
+            )
+        }
+
+        exception<ContentTransformationException> { call, cause ->
+            logger.warn("Deserialization error for request ${call.request.httpMethod.value} ${call.request.uri}", cause)
             call.respondProblem(
                 HttpStatusCode.BadRequest,
                 ProblemDetail(
@@ -152,7 +195,7 @@ fun Application.configureStatusPages() {
                     type = "about:blank",
                     title = "Internal Server Error",
                     status = HttpStatusCode.InternalServerError.value,
-                    detail = cause.message,
+                    detail = INTERNAL_SERVER_ERROR_DETAIL,
                     instance = call.request.uri
                 )
             )

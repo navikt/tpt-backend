@@ -89,7 +89,7 @@ paths:
   /checks:
     get:
       summary: Get check results for the authenticated user's teams
-      description: Returns the latest data-collector check results grouped by repository.
+      description: Returns the latest data-collector check results grouped by repository. Repository names include the owner (for example, navikt/tpt-backend).
       tags:
         - Data collector
       security:
@@ -123,6 +123,74 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
+  /checks/{owner}/{repo}/{name}:
+    patch:
+      summary: Suppress or unsuppress a check
+      description: Sets the suppression status of one check for a repository. The repository must belong to one of the authenticated user's teams.
+      tags:
+        - Data collector
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          description: Repository owner
+          schema:
+            type: string
+          example: navikt
+        - name: repo
+          in: path
+          required: true
+          description: Repository name without the owner
+          schema:
+            type: string
+          example: tpt-backend
+        - name: name
+          in: path
+          required: true
+          description: Name of the check
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - suppress
+              properties:
+                suppress:
+                  type: boolean
+                  description: true suppresses the check, false removes the suppression
+      responses:
+        '204':
+          description: Suppression status updated
+        '400':
+          description: Bad request - invalid request body or preferred_username claim not found in token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Unauthorized - missing or invalid token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Forbidden - user has no teams, or the check does not belong to the user's teams
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          description: Internal server error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
   /config:
     get:
       summary: Get application configuration
@@ -145,7 +213,10 @@ paths:
   /vulnerabilities/user:
     get:
       summary: Get vulnerabilities for authenticated user
-      description: Fetches prioritized vulnerabilities for the authenticated user's teams and workloads
+      description: |
+        Reads stored vulnerabilities for the authenticated user's teams and workloads and returns prioritized results.
+        Stale teams are synced in the background. A failed database read returns 500 Problem Details,
+        not an empty success response.
       tags:
         - Vulnerabilities
       security:
@@ -374,7 +445,7 @@ paths:
         Returns the pre-computed SLA compliance report for all teams.
         The report is generated after each full sync and can be refreshed manually
         via POST /admin/reports/refresh. Returns 503 if no report has been generated yet.
-        Critical vulnerabilities are overdue after 1 workday, others after 30 days.
+        Critical vulnerabilities are overdue after 7 calendar days, others after 60 calendar days by default.
         Only accessible to admin users.
       tags:
         - Admin
@@ -415,8 +486,9 @@ paths:
     get:
       summary: Get vulnerabilities for a specific team
       description: |
-        Fetches fresh vulnerability data for a given team slug, bypassing user context resolution.
-        Syncs the team data from the NAIS API before returning results.
+        Reads stored vulnerability data for a given team slug, bypassing user context resolution.
+        Stale team data is synced from the NAIS API in the background.
+        A failed database read returns 500 Problem Details, not an empty success response.
         Only accessible to admin users.
       tags:
         - Admin
@@ -540,6 +612,7 @@ paths:
         Event types:
         - `team_sync_started`: A background sync for a specific team has been triggered (e.g. stale data detected on user fetch).
         - `team_sync_complete`: A team sync has finished — fresh data is available.
+        - `team_sync_failed`: A team sync failed or was cancelled — the latest data may not be available. Data is only written from a complete fetch from Nais.
         - `gcve_sync_complete`: A GCVE incremental sync has finished.
         - `github_vuln_sync_started` / `github_vuln_sync_complete`: A GitHub vulnerability sync for the user's teams.
 
@@ -653,6 +726,168 @@ paths:
                 $ref: '#/components/schemas/ProblemDetail'
         '500':
           description: Internal server error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /remediations/copilot:
+    get:
+      summary: List Copilot remediations for a repository
+      description: |
+        Returns whether the "Fix with Copilot" feature is enabled and the Copilot cloud agent tasks TPT has
+        started for vulnerabilities in the repository. `enabled` is false when the GitHub App is not configured.
+      tags:
+        - Copilot remediation
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: repository
+          in: query
+          required: true
+          description: Repository in `owner/repo` form. Must belong to one of the user's teams.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Remediations for the repository
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopilotRemediationsResponse'
+        '400':
+          description: Bad request - missing or invalid repository
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Unauthorized - invalid or missing bearer token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Forbidden - repository does not belong to the user's teams
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+    post:
+      summary: Request a Copilot remediation for a vulnerability
+      description: |
+        Validates that the vulnerability belongs to the user's teams and creates a single-use GitHub App
+        authorization request (OAuth with PKCE, valid for 10 minutes). Returns the GitHub authorize URL the
+        user must be redirected to. If a task already exists and `force` is false, returns its URL instead.
+        The prompt is built from server-side data only.
+      tags:
+        - Copilot remediation
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CopilotRemediationStartRequest'
+      responses:
+        '200':
+          description: Authorize URL, or the URL of an existing task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopilotRemediationStartResponse'
+        '400':
+          description: Bad request - invalid repository or return path
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Unauthorized - invalid or missing bearer token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: Vulnerability not found in the data of the user's teams
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Fix with Copilot is not configured
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict - a Dependabot pull request already fixes the vulnerability
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /remediations/copilot/callback:
+    post:
+      summary: Complete GitHub authorization and start the Copilot task
+      description: |
+        Consumes the single-use authorization state, exchanges the code for a GitHub user access token,
+        starts a Copilot cloud agent task with `create_pull_request: true` and revokes the token. When a
+        task already exists, a new one is only started if the existing task is failed, cancelled or timed out.
+      tags:
+        - Copilot remediation
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CopilotRemediationCallbackRequest'
+      responses:
+        '200':
+          description: A task was already started; no new task was created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopilotRemediationCallbackResponse'
+        '201':
+          description: Copilot task started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopilotRemediationCallbackResponse'
+        '400':
+          description: Bad request - unknown, expired or already used state, or invalid code
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          description: Unauthorized - invalid or missing bearer token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '403':
+          description: Forbidden - state belongs to another user, or the user lacks a Copilot seat or access
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: GitHub App is not installed on the repository, or the vulnerability no longer exists
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: Conflict - GitHub rejected the task
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: Fix with Copilot is not configured, or GitHub is unavailable
           content:
             application/problem+json:
               schema:
@@ -796,6 +1031,86 @@ components:
       bearerFormat: JWT
       description: Machine-to-machine JWT issued to the tpt-data-collector application for the current cluster.
   schemas:
+    CopilotRemediationsResponse:
+      type: object
+      required: [enabled, remediations]
+      properties:
+        enabled:
+          type: boolean
+        remediations:
+          type: array
+          items:
+            $ref: '#/components/schemas/CopilotRemediation'
+    CopilotRemediation:
+      type: object
+      required: [repository, vulnerabilityIdentifier, status, requestedAt]
+      properties:
+        repository:
+          type: string
+          description: Repository in lowercase `owner/repo` form
+        vulnerabilityIdentifier:
+          type: string
+        packageName:
+          type: string
+          description: >-
+            Version-independent package identity in lowercase, shared by GitHub coordinates and Nais PURLs
+            (for example `org.example:library` for `pkg:maven/org.example/library@1.2.3`)
+        status:
+          type: string
+          enum: [PENDING, STARTED]
+        taskUrl:
+          type: string
+        requestedAt:
+          type: string
+          format: date-time
+    CopilotRemediationStartRequest:
+      type: object
+      required: [repository, vulnerabilityIdentifier, returnPath]
+      properties:
+        repository:
+          type: string
+          description: Repository in `owner/repo` form. GitHub URLs are accepted and normalized.
+        vulnerabilityIdentifier:
+          type: string
+          description: CVE identifier
+        packageName:
+          type: string
+          description: Package name exactly as returned by the GitHub or workload vulnerability endpoints
+        workloadId:
+          type: string
+          description: Workload id when the vulnerability comes from a Nais workload instead of a GitHub repository
+        returnPath:
+          type: string
+          description: Relative frontend path to return to after authorization. Must start with a single `/`.
+        force:
+          type: boolean
+          default: false
+          description: Request a new task even if one already exists
+    CopilotRemediationStartResponse:
+      type: object
+      properties:
+        authorizeUrl:
+          type: string
+        existingTaskUrl:
+          type: string
+    CopilotRemediationCallbackRequest:
+      type: object
+      required: [code, state]
+      properties:
+        code:
+          type: string
+        state:
+          type: string
+    CopilotRemediationCallbackResponse:
+      type: object
+      required: [returnPath, alreadyStarted]
+      properties:
+        taskUrl:
+          type: string
+        returnPath:
+          type: string
+        alreadyStarted:
+          type: boolean
     CheckResult:
       type: object
       description: The `reasons` property is required when `type` is `NeedsWork`.
@@ -832,6 +1147,7 @@ components:
       properties:
         nameWithOwner:
           type: string
+          description: Repository name including its owner. Legacy bare names are interpreted as navikt repositories.
           example: navikt/tpt-backend
         naisTeams:
           type: array
@@ -890,13 +1206,19 @@ components:
                 nullable: true
     CheckResultsCallback:
       type: object
+      description: At least one of nameWithOwner or the legacy repoName field must be provided. Both accept owner/repository values; bare names are interpreted as navikt repositories.
       required:
-        - repoName
         - repoOwners
         - results
       properties:
+        nameWithOwner:
+          type: string
+          description: Repository name including its owner.
+          example: navikt/tpt-backend
         repoName:
           type: string
+          description: Legacy alias for nameWithOwner.
+          deprecated: true
           example: navikt/tpt-backend
         repoOwners:
           type: array
@@ -1063,7 +1385,7 @@ components:
         riskScore:
           type: number
           format: double
-          description: Uncapped additive risk score from five weighted categories — severity, exploitation evidence, exposure, environment context, and actionability. Suppressed vulnerabilities receive 20% of their calculated score. Higher scores indicate higher priority.
+          description: Uncapped additive risk score from five weighted categories — severity, exploitation evidence, exposure, environment context, and actionability. Suppressed vulnerabilities are not included. Higher scores indicate higher priority.
           example: 68.0
         riskScoreBreakdown:
           type: object
@@ -1130,13 +1452,8 @@ components:
         totalScore:
           type: number
           format: double
-          description: Final calculated additive risk score, reduced to 20% if suppressed
+          description: Final calculated additive risk score
           example: 68.0
-        suppressed:
-          type: boolean
-          default: false
-          description: Whether the score was reduced by the suppression multiplier (0.2x). When true, totalScore = sum(factor.points) * 0.2
-          example: false
         vexNotAffected:
           type: boolean
           default: false
@@ -1402,19 +1719,22 @@ components:
           $ref: '#/components/schemas/SecurityStatusMeasurement'
     SecurityStatusMeasurement:
       type: object
-      required: [deployMaxAgeDays, exposedRedWorkdays, maintenanceYellowRatio, trendWindowDays, trendStableRatio, historyMonths, levelNewWorkdays, levelChronicMonths, criticalWorkdays, nonCriticalMonths, timeZone]
+      required: [deployMaxAgeDays, exposedRedDays, maintenanceYellowRatio, trendWindowDays, trendStableRatio, historyMonths, levelNewWorkdays, levelChronicMonths, criticalDays, nonCriticalDays, timeZone]
       properties:
         timeZone:
           type: string
           example: Europe/Oslo
-        criticalWorkdays:
+        criticalDays:
           type: integer
-        nonCriticalMonths:
+          description: Calendar days from discovery (or from when a suppression was lifted) to the critical vulnerability deadline. Suppressed vulnerabilities count as resolved
+        nonCriticalDays:
           type: integer
+          description: Calendar days from discovery (or from when a suppression was lifted) to the non-critical vulnerability deadline
         deployMaxAgeDays:
           type: integer
-        exposedRedWorkdays:
+        exposedRedDays:
           type: integer
+          description: Completed calendar days overdue before the exposed status turns red
         maintenanceYellowRatio:
           type: number
         trendWindowDays:
@@ -1496,12 +1816,34 @@ components:
               type: array
               items:
                 type: object
-                required: [app, workdaysOver]
+                required: [app, daysOver, findings]
                 properties:
                   app:
                     type: string
-                  workdaysOver:
+                  daysOver:
                     type: integer
+                    description: Maximum completed calendar days past deadline for unresolved findings in this application
+                  findings:
+                    type: array
+                    description: Unresolved findings past deadline in this application, most days past deadline first
+                    items:
+                      type: object
+                      required: [cveId, packageName, severity, daysOver]
+                      properties:
+                        cveId:
+                          type: string
+                          example: "CVE-2024-1234"
+                        packageName:
+                          type: string
+                          nullable: true
+                          description: Package URL (purl) of the affected dependency, including its version
+                          example: "pkg:maven/org.yaml/snakeyaml@1.31"
+                        severity:
+                          type: string
+                          nullable: true
+                        daysOver:
+                          type: integer
+                          description: Completed calendar days past deadline for this finding
         trend:
           type: object
           required: [status, direction, appsWithOverduePerMonth]
@@ -1582,11 +1924,11 @@ components:
           example: "team-a"
         criticalOverdue:
           type: integer
-          description: Number of critical vulnerabilities overdue (>1 workday)
+          description: Number of critical vulnerabilities past their calendar-day deadline (7 days by default)
           example: 3
         nonCriticalOverdue:
           type: integer
-          description: Number of non-critical vulnerabilities overdue (>30 days)
+          description: Number of non-critical vulnerabilities past their calendar-day deadline (60 days by default)
           example: 12
         criticalWithinSla:
           type: integer
@@ -1626,6 +1968,7 @@ components:
       required:
         - cveId
         - applicationName
+        - packageName
         - severity
         - daysOverdue
       properties:
@@ -1637,6 +1980,11 @@ components:
           type: string
           description: Application or job name
           example: "my-application"
+        packageName:
+          type: string
+          nullable: true
+          description: Package URL (purl) of the affected dependency, including its version
+          example: "pkg:maven/org.yaml/snakeyaml@1.31"
         severity:
           type: string
           nullable: true
@@ -1645,13 +1993,8 @@ components:
         daysOverdue:
           type: integer
           format: int64
-          description: Number of days overdue
+          description: Number of completed calendar days past the SLA deadline
           example: 5
-        workdaysOverdue:
-          type: integer
-          nullable: true
-          description: Number of workdays overdue (only for critical vulnerabilities)
-          example: 3
 
 
     VulnerabilityRefreshResponse:
@@ -1823,11 +2166,11 @@ components:
           example: 87
         criticalOverdue:
           type: integer
-          description: Number of critical vulnerabilities overdue (>1 workday)
+          description: Number of critical vulnerabilities past their calendar-day deadline (7 days by default)
           example: 3
         nonCriticalOverdue:
           type: integer
-          description: Number of non-critical vulnerabilities overdue (>30 days)
+          description: Number of non-critical vulnerabilities past their calendar-day deadline (60 days by default)
           example: 12
         criticalWithinSla:
           type: integer

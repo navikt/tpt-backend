@@ -24,6 +24,8 @@ class NaisApiClient(
 
     private data class PaginatedPage<T>(val items: List<T>, val hasNext: Boolean, val endCursor: String?)
 
+    private data class PagedItem<T>(val item: T, val pageCursor: String?)
+
     private fun readToken(): String =
         try {
             File(tokenFilePath).readText(Charsets.UTF_8)
@@ -35,8 +37,8 @@ class NaisApiClient(
     private suspend inline fun <reified Req, reified Res, Item> paginate(
         crossinline buildRequest: (cursor: String?) -> Req,
         crossinline extractPage: (Res) -> PaginatedPage<Item>?,
-    ): List<Item> {
-        val allItems = mutableListOf<Item>()
+    ): List<PagedItem<Item>> {
+        val allItems = mutableListOf<PagedItem<Item>>()
         var cursor: String? = null
         var hasNext = true
 
@@ -62,7 +64,7 @@ class NaisApiClient(
             val page = extractPage(response)
                 ?: throw NaisApiException("No data returned from Nais API")
 
-            allItems.addAll(page.items)
+            page.items.mapTo(allItems) { PagedItem(it, cursor) }
             hasNext = page.hasNext
             cursor = page.endCursor
         }
@@ -92,14 +94,7 @@ class NaisApiClient(
                 )
             }
         )
-        return nodes.map { TeamInfo(it.slug, it.slackChannel) }
-    }
-
-    override suspend fun getVulnerabilitiesForUser(email: String): UserVulnerabilitiesData {
-        val appTeamNodes = fetchUserWorkloads(email, APP_VULNERABILITIES_FOR_USER_QUERY, "applications")
-        val jobTeamNodes = fetchUserWorkloads(email, JOB_VULNERABILITIES_FOR_USER_QUERY, "jobs")
-        val mergedTeams = mergeUserTeamNodes(appTeamNodes, jobTeamNodes)
-        return mapToUserVulnerabilitiesDataMultiTeam(mergedTeams)
+        return nodes.map { TeamInfo(it.item.slug, it.item.slackChannel) }
     }
 
     override suspend fun getVulnerabilitiesForTeam(teamSlug: String): UserVulnerabilitiesData {
@@ -147,7 +142,7 @@ class NaisApiClient(
         )
 
         return coroutineScope {
-            workloads.map { workload ->
+            workloads.map { (workload, workloadPageCursor) ->
                 async {
                     paginationSemaphore.withPermit {
                         paginateVulnerabilities(
@@ -158,13 +153,19 @@ class NaisApiClient(
                                     variables = TeamWorkloadVulnerabilitiesRequest.Variables(
                                         team = teamSlug,
                                         workloadFirst = 50,
-                                        workloadAfter = null,
+                                        workloadAfter = workloadPageCursor,
                                         vulnFirst = 50,
                                         vulnAfter = vulnCursor
                                     )
                                 )
                             },
                             extractWorkload = { response: TeamWorkloadVulnerabilitiesResponse ->
+                                if (!response.errors.isNullOrEmpty()) {
+                                    throw NaisApiException(
+                                        "GraphQL errors fetching vulnerabilities for workload ${workload.id}: " +
+                                            response.errors.joinToString { "${it.message} at ${it.path}" }
+                                    )
+                                }
                                 val team = response.data?.team ?: return@paginateVulnerabilities null
                                 when (workloadType) {
                                     "applications" -> team.applications?.nodes
@@ -174,206 +175,6 @@ class NaisApiClient(
                             }
                         )
                     }
-                }
-            }.awaitAll()
-        }
-    }
-
-    private suspend fun fetchUserWorkloads(
-        email: String,
-        query: String,
-        workloadType: String,
-    ): List<WorkloadVulnerabilitiesResponse.TeamNode> {
-        val teamNodes = paginate<WorkloadVulnerabilitiesRequest, WorkloadVulnerabilitiesResponse, WorkloadVulnerabilitiesResponse.TeamNode>(
-            buildRequest = { cursor ->
-                WorkloadVulnerabilitiesRequest(
-                    query = query,
-                    variables = WorkloadVulnerabilitiesRequest.Variables(
-                        email = email,
-                        teamFirst = 1,
-                        teamAfter = cursor,
-                        workloadFirst = 50,
-                        workloadAfter = null,
-                        vulnFirst = 50
-                    )
-                )
-            },
-            extractPage = { response ->
-                if (!response.errors.isNullOrEmpty()) {
-                    throw NaisApiException(
-                        "GraphQL errors for user $email $workloadType: ${response.errors.joinToString { "${it.message} at ${it.path}" }}"
-                    )
-                }
-                val teams = response.data?.user?.teams
-                    ?: throw NaisApiException("User $email not found or no data returned")
-                PaginatedPage(
-                    items = teams.nodes,
-                    hasNext = teams.pageInfo.hasNextPage,
-                    endCursor = teams.pageInfo.endCursor
-                )
-            }
-        )
-
-        return coroutineScope {
-            teamNodes.map { teamNode ->
-                async {
-                    val teamSlug = teamNode.team.slug
-                    val connection = when (workloadType) {
-                        "applications" -> teamNode.team.applications
-                        "jobs" -> teamNode.team.jobs
-                        else -> null
-                    }
-
-                    val allWorkloads = if (connection != null) {
-                        val initialWorkloads = connection.nodes.map { workload ->
-                            async {
-                                paginationSemaphore.withPermit {
-                                    paginateVulnerabilities(
-                                        workload = workload,
-                                        buildVulnRequest = { vulnCursor ->
-                                            WorkloadVulnerabilitiesRequest(
-                                                query = query,
-                                                variables = WorkloadVulnerabilitiesRequest.Variables(
-                                                    email = email,
-                                                    teamFirst = 1,
-                                                    teamAfter = null,
-                                                    workloadFirst = 50,
-                                                    workloadAfter = null,
-                                                    vulnFirst = 50,
-                                                    vulnAfter = vulnCursor
-                                                )
-                                            )
-                                        },
-                                        extractWorkload = { response: WorkloadVulnerabilitiesResponse ->
-                                            response.data?.user?.teams?.nodes?.firstOrNull()
-                                                ?.team
-                                                ?.let { team ->
-                                                    when (workloadType) {
-                                                        "applications" -> team.applications?.nodes
-                                                        "jobs" -> team.jobs?.nodes
-                                                        else -> null
-                                                    }
-                                                }?.firstOrNull { it.id == workload.id }
-                                        }
-                                    )
-                                }
-                            }
-                        }.awaitAll().toMutableList()
-
-                        var workloadCursor = connection.pageInfo.endCursor
-                        var hasMoreWorkloads = connection.pageInfo.hasNextPage
-
-                        while (hasMoreWorkloads) {
-                            val workloadHttpResponse = try {
-                                httpClient.post(apiUrl) {
-                                    contentType(ContentType.Application.Json)
-                                    bearerAuth(readToken())
-                                    setBody(
-                                        WorkloadVulnerabilitiesRequest(
-                                            query = query,
-                                            variables = WorkloadVulnerabilitiesRequest.Variables(
-                                                email = email,
-                                                teamFirst = 1,
-                                                teamAfter = null,
-                                                workloadFirst = 50,
-                                                workloadAfter = workloadCursor,
-                                                vulnFirst = 50
-                                            )
-                                        )
-                                    )
-                                }
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                throw NaisApiException("HTTP transport error fetching more $workloadType for team $teamSlug", e)
-                            }
-
-                            if (!workloadHttpResponse.status.isSuccess()) {
-                                throw NaisApiException("HTTP ${workloadHttpResponse.status.value} fetching more $workloadType for team $teamSlug")
-                            }
-
-                            val workloadResponse: WorkloadVulnerabilitiesResponse = try {
-                                workloadHttpResponse.body()
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                throw NaisApiException("HTTP transport error fetching more $workloadType for team $teamSlug", e)
-                            }
-
-                            if (!workloadResponse.errors.isNullOrEmpty()) {
-                                throw NaisApiException(
-                                    "GraphQL errors fetching more $workloadType for team $teamSlug: ${workloadResponse.errors.joinToString { "${it.message} at ${it.path}" }}"
-                                )
-                            }
-
-                            val newConnection = workloadResponse.data?.user?.teams?.nodes
-                                ?.firstOrNull()
-                                ?.team
-                                ?.let { team ->
-                                    when (workloadType) {
-                                        "applications" -> team.applications
-                                        "jobs" -> team.jobs
-                                        else -> null
-                                    }
-                                } ?: break
-
-                            initialWorkloads.addAll(
-                                newConnection.nodes.map { workload ->
-                                    async {
-                                        paginationSemaphore.withPermit {
-                                            paginateVulnerabilities(
-                                                workload = workload,
-                                                buildVulnRequest = { vulnCursor ->
-                                                    WorkloadVulnerabilitiesRequest(
-                                                        query = query,
-                                                        variables = WorkloadVulnerabilitiesRequest.Variables(
-                                                            email = email,
-                                                            teamFirst = 1,
-                                                            teamAfter = null,
-                                                            workloadFirst = 50,
-                                                            workloadAfter = null,
-                                                            vulnFirst = 50,
-                                                            vulnAfter = vulnCursor
-                                                        )
-                                                    )
-                                                },
-                                                extractWorkload = { response: WorkloadVulnerabilitiesResponse ->
-                                                    response.data?.user?.teams?.nodes?.firstOrNull()
-                                                        ?.team
-                                                        ?.let { team ->
-                                                            when (workloadType) {
-                                                                "applications" -> team.applications?.nodes
-                                                                "jobs" -> team.jobs?.nodes
-                                                                else -> null
-                                                            }
-                                                        }?.firstOrNull { it.id == workload.id }
-                                                }
-                                            )
-                                        }
-                                    }
-                                }.awaitAll()
-                            )
-
-                            hasMoreWorkloads = newConnection.pageInfo.hasNextPage
-                            workloadCursor = newConnection.pageInfo.endCursor
-                        }
-
-                        initialWorkloads
-                    } else {
-                        emptyList()
-                    }
-
-                    WorkloadVulnerabilitiesResponse.TeamNode(
-                        team = GraphQLTypes.Team(
-                            slug = teamSlug,
-                            applications = if (workloadType == "applications")
-                                GraphQLTypes.WorkloadConnection(GraphQLTypes.PageInfo(false, null), allWorkloads)
-                            else teamNode.team.applications,
-                            jobs = if (workloadType == "jobs")
-                                GraphQLTypes.WorkloadConnection(GraphQLTypes.PageInfo(false, null), allWorkloads)
-                            else teamNode.team.jobs
-                        )
-                    )
                 }
             }.awaitAll()
         }
@@ -389,32 +190,30 @@ class NaisApiClient(
         var hasMoreVulns = workload.vulnerabilities.pageInfo.hasNextPage
 
         while (hasMoreVulns) {
-            val response: Res = try {
-                val httpResponse = httpClient.post(apiUrl) {
+            val httpResponse = try {
+                httpClient.post(apiUrl) {
                     contentType(ContentType.Application.Json)
                     bearerAuth(readToken())
                     setBody(buildVulnRequest(vulnCursor))
                 }
-                if (!httpResponse.status.isSuccess()) {
-                    logger.error("HTTP ${httpResponse.status.value} fetching vulnerabilities for workload ${workload.id}")
-                    break
-                }
-                httpResponse.body()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                logger.error("HTTP error fetching vulnerabilities for workload ${workload.id}", e)
-                break
+                throw NaisApiException("HTTP transport error fetching vulnerabilities for workload ${workload.id}", e)
             }
 
-            val paginatedWorkload = extractWorkload(response)
-            if (paginatedWorkload != null) {
-                allVulns.addAll(paginatedWorkload.vulnerabilities.nodes)
-                hasMoreVulns = paginatedWorkload.vulnerabilities.pageInfo.hasNextPage
-                vulnCursor = paginatedWorkload.vulnerabilities.pageInfo.endCursor
-            } else {
-                break
+            if (!httpResponse.status.isSuccess()) {
+                throw NaisApiException(
+                    "HTTP ${httpResponse.status.value} fetching vulnerabilities for workload ${workload.id}"
+                )
             }
+
+            val response: Res = httpResponse.body()
+            val paginatedWorkload = extractWorkload(response)
+                ?: throw NaisApiException("Workload ${workload.id} missing from vulnerability page response")
+            allVulns.addAll(paginatedWorkload.vulnerabilities.nodes)
+            hasMoreVulns = paginatedWorkload.vulnerabilities.pageInfo.hasNextPage
+            vulnCursor = paginatedWorkload.vulnerabilities.pageInfo.endCursor
         }
 
         return workload.copy(
@@ -423,24 +222,6 @@ class NaisApiClient(
                 nodes = allVulns
             )
         )
-    }
-
-    private fun mergeUserTeamNodes(
-        appTeamNodes: List<WorkloadVulnerabilitiesResponse.TeamNode>,
-        jobTeamNodes: List<WorkloadVulnerabilitiesResponse.TeamNode>,
-    ): List<WorkloadVulnerabilitiesResponse.TeamNode> {
-        val allSlugs = (appTeamNodes.map { it.team.slug } + jobTeamNodes.map { it.team.slug }).distinct()
-        return allSlugs.map { slug ->
-            val appNode = appTeamNodes.firstOrNull { it.team.slug == slug }
-            val jobNode = jobTeamNodes.firstOrNull { it.team.slug == slug }
-            WorkloadVulnerabilitiesResponse.TeamNode(
-                team = GraphQLTypes.Team(
-                    slug = slug,
-                    applications = appNode?.team?.applications,
-                    jobs = jobNode?.team?.jobs
-                )
-            )
-        }
     }
 
     override suspend fun getTeamMembershipsForUser(email: String): List<String> {
