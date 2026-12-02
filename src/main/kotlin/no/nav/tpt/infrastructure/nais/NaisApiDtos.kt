@@ -29,7 +29,8 @@ data class WorkloadData(
     val environment: String?,
     val ingressTypes: List<String>,
     val createdAt: String?,
-    val vulnerabilities: List<VulnerabilityData>
+    val vulnerabilities: List<VulnerabilityData>,
+    val vulnerabilityScanComplete: Boolean = true
 )
 
 @Serializable

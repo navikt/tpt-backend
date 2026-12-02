@@ -24,8 +24,6 @@ class NaisApiClient(
 
     private data class PaginatedPage<T>(val items: List<T>, val hasNext: Boolean, val endCursor: String?)
 
-    private data class PagedItem<T>(val item: T, val pageCursor: String?)
-
     private fun readToken(): String =
         try {
             File(tokenFilePath).readText(Charsets.UTF_8)
@@ -37,8 +35,8 @@ class NaisApiClient(
     private suspend inline fun <reified Req, reified Res, Item> paginate(
         crossinline buildRequest: (cursor: String?) -> Req,
         crossinline extractPage: (Res) -> PaginatedPage<Item>?,
-    ): List<PagedItem<Item>> {
-        val allItems = mutableListOf<PagedItem<Item>>()
+    ): List<Item> {
+        val allItems = mutableListOf<Item>()
         var cursor: String? = null
         var hasNext = true
 
@@ -64,7 +62,7 @@ class NaisApiClient(
             val page = extractPage(response)
                 ?: throw NaisApiException("No data returned from Nais API")
 
-            page.items.mapTo(allItems) { PagedItem(it, cursor) }
+            allItems.addAll(page.items)
             hasNext = page.hasNext
             cursor = page.endCursor
         }
@@ -94,7 +92,7 @@ class NaisApiClient(
                 )
             }
         )
-        return nodes.map { TeamInfo(it.item.slug, it.item.slackChannel) }
+        return nodes.map { TeamInfo(it.slug, it.slackChannel) }
     }
 
     override suspend fun getVulnerabilitiesForTeam(teamSlug: String): UserVulnerabilitiesData {
@@ -142,61 +140,42 @@ class NaisApiClient(
         )
 
         return coroutineScope {
-            workloads.map { (workload, workloadPageCursor) ->
+            workloads.map { workload ->
                 async {
                     paginationSemaphore.withPermit {
-                        paginateVulnerabilities(
-                            workload = workload,
-                            buildVulnRequest = { vulnCursor ->
-                                TeamWorkloadVulnerabilitiesRequest(
-                                    query = query,
-                                    variables = TeamWorkloadVulnerabilitiesRequest.Variables(
-                                        team = teamSlug,
-                                        workloadFirst = 50,
-                                        workloadAfter = workloadPageCursor,
-                                        vulnFirst = 50,
-                                        vulnAfter = vulnCursor
-                                    )
-                                )
-                            },
-                            extractWorkload = { response: TeamWorkloadVulnerabilitiesResponse ->
-                                if (!response.errors.isNullOrEmpty()) {
-                                    throw NaisApiException(
-                                        "GraphQL errors fetching vulnerabilities for workload ${workload.id}: " +
-                                            response.errors.joinToString { "${it.message} at ${it.path}" }
-                                    )
-                                }
-                                val team = response.data?.team ?: return@paginateVulnerabilities null
-                                when (workloadType) {
-                                    "applications" -> team.applications?.nodes
-                                    "jobs" -> team.jobs?.nodes
-                                    else -> null
-                                }?.firstOrNull { it.id == workload.id }
-                            }
-                        )
+                        paginateVulnerabilities(workload)
                     }
                 }
             }.awaitAll()
         }
     }
 
-    private suspend inline fun <reified Req, reified Res> paginateVulnerabilities(
+    private suspend fun paginateVulnerabilities(
         workload: GraphQLTypes.WorkloadNode,
-        crossinline buildVulnRequest: (cursor: String?) -> Req,
-        crossinline extractWorkload: (Res) -> GraphQLTypes.WorkloadNode?,
     ): GraphQLTypes.WorkloadNode {
-        if (workload.image == null) return workload
-
-        val allVulns = workload.image.vulnerabilities.nodes.toMutableList()
-        var vulnCursor = workload.image.vulnerabilities.pageInfo.endCursor
-        var hasMoreVulns = workload.image.vulnerabilities.pageInfo.hasNextPage
+        if (!isScanned(workload.id, workload.vulnerabilityCoverage)) {
+            return workload.withoutFindings(workload.vulnerabilityCoverage)
+        }
+        val allVulns = workload.vulnerabilities.nodes.toMutableList()
+        var vulnCursor = workload.vulnerabilities.pageInfo.endCursor
+        var hasMoreVulns = workload.vulnerabilities.pageInfo.hasNextPage
 
         while (hasMoreVulns) {
+            val cursor = vulnCursor
+                ?: throw NaisApiException("Missing vulnerability cursor for workload ${workload.id}")
             val httpResponse = try {
                 httpClient.post(apiUrl) {
                     contentType(ContentType.Application.Json)
                     bearerAuth(readToken())
-                    setBody(buildVulnRequest(vulnCursor))
+                    setBody(
+                        WorkloadVulnerabilitiesRequest(
+                            query = WORKLOAD_VULNERABILITIES_QUERY,
+                            variables = WorkloadVulnerabilitiesRequest.Variables(
+                                workloadId = workload.id,
+                                vulnAfter = cursor
+                            )
+                        )
+                    )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -210,29 +189,42 @@ class NaisApiClient(
                 )
             }
 
-            val response: Res = httpResponse.body()
-            val paginatedImage = extractWorkload(response)?.image
+            val response: WorkloadVulnerabilitiesResponse = httpResponse.body()
+            if (!response.errors.isNullOrEmpty()) {
+                throw NaisApiException(
+                    "GraphQL errors fetching vulnerabilities for workload ${workload.id}: " +
+                        response.errors.joinToString { "${it.message} at ${it.path}" }
+                )
+            }
+            val paginatedWorkload = response.data?.node?.takeIf { it.id == workload.id }
                 ?: throw NaisApiException("Workload ${workload.id} missing from vulnerability page response")
-            allVulns.addAll(paginatedImage.vulnerabilities.nodes)
-            hasMoreVulns = paginatedImage.vulnerabilities.pageInfo.hasNextPage
-            vulnCursor = paginatedImage.vulnerabilities.pageInfo.endCursor
+            if (!isScanned(workload.id, paginatedWorkload.vulnerabilityCoverage)) {
+                return workload.withoutFindings(paginatedWorkload.vulnerabilityCoverage)
+            }
+            allVulns.addAll(paginatedWorkload.vulnerabilities.nodes)
+            hasMoreVulns = paginatedWorkload.vulnerabilities.pageInfo.hasNextPage
+            vulnCursor = paginatedWorkload.vulnerabilities.pageInfo.endCursor
         }
 
-        return GraphQLTypes.WorkloadNode(
-            id = workload.id,
-            name = workload.name,
-            ingresses = workload.ingresses,
-            deployments = workload.deployments,
-            image = GraphQLTypes.Image(
-                name = workload.image.name,
-                tag = workload.image.tag,
-                vulnerabilities = GraphQLTypes.Vulnerabilities(
-                    pageInfo = GraphQLTypes.PageInfo(false, null),
-                    nodes = allVulns
-                )
+        return workload.copy(
+            vulnerabilities = GraphQLTypes.Vulnerabilities(
+                pageInfo = GraphQLTypes.PageInfo(false, null),
+                nodes = allVulns
             )
         )
     }
+
+    private fun isScanned(workloadId: String, coverage: GraphQLTypes.VulnerabilityCoverage): Boolean {
+        if (coverage.isScanned) return true
+        logger.info("Skipping findings for workload $workloadId with incomplete vulnerability scan: ${coverage.status}")
+        return false
+    }
+
+    private fun GraphQLTypes.WorkloadNode.withoutFindings(coverage: GraphQLTypes.VulnerabilityCoverage) =
+        copy(
+            vulnerabilityCoverage = coverage,
+            vulnerabilities = GraphQLTypes.Vulnerabilities(GraphQLTypes.PageInfo(false, null), emptyList())
+        )
 
     override suspend fun getTeamMembershipsForUser(email: String): List<String> {
         val response = getTeamMembershipsRaw(email)

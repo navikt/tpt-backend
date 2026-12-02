@@ -12,7 +12,10 @@ class NaisApiMappersTest {
         name: String = "test-app",
         ingresses: List<GraphQLTypes.Ingress> = emptyList(),
         environmentName: String? = "prod-gcp",
-        image: GraphQLTypes.Image? = null,
+        vulnerabilities: GraphQLTypes.Vulnerabilities = GraphQLTypes.Vulnerabilities(
+            pageInfo = GraphQLTypes.PageInfo(false, null),
+            nodes = emptyList()
+        ),
     ) = GraphQLTypes.WorkloadNode(
         id = id,
         name = name,
@@ -26,26 +29,24 @@ class NaisApiMappersTest {
                 )
             )
         ),
-        image = image
+        image = null,
+        vulnerabilityCoverage = GraphQLTypes.VulnerabilityCoverage("SCANNED"),
+        vulnerabilities = vulnerabilities
     )
 
-    private fun imageWithSuppression(suppression: GraphQLTypes.Suppression?) = GraphQLTypes.Image(
-        name = "test-app",
-        tag = "1.0.0",
-        vulnerabilities = GraphQLTypes.Vulnerabilities(
+    private fun vulnerabilitiesWithSuppression(suppression: GraphQLTypes.Suppression?) =
+        GraphQLTypes.Vulnerabilities(
             pageInfo = GraphQLTypes.PageInfo(hasNextPage = false, endCursor = null),
             nodes = listOf(
                 GraphQLTypes.Vulnerability(
                     identifier = "CVE-2024-1234",
                     severity = "HIGH",
                     packageName = "pkg:maven/org.example/lib@1.0.0",
-                    description = null,
-                    vulnerabilityDetailsLink = null,
+                    vulnerability = null,
                     suppression = suppression
                 )
             )
         )
-    )
 
     private fun mapWorkloads(vararg nodes: GraphQLTypes.WorkloadNode) = mapToUserVulnerabilitiesData(
         teamSlug = "test-team",
@@ -112,17 +113,19 @@ class NaisApiMappersTest {
     }
 
     @Test
-    fun `should mark vulnerability as suppressed when Nais suppression state is IN_TRIAGE`() {
-        val result = mapWorkloads(
-            workloadNode(image = imageWithSuppression(GraphQLTypes.Suppression(state = "IN_TRIAGE")))
-        )
+    fun `should mark vulnerability as suppressed for each Nais assessment state`() {
+        listOf("NOT_AFFECTED", "FALSE_POSITIVE", "ACCEPTED_RISK").forEach { state ->
+            val result = mapWorkloads(
+                workloadNode(vulnerabilities = vulnerabilitiesWithSuppression(GraphQLTypes.Suppression(state)))
+            )
 
-        assertTrue(result.teams.first().workloads.first().vulnerabilities.first().suppressed)
+            assertTrue(result.teams.first().workloads.first().vulnerabilities.first().suppressed, state)
+        }
     }
 
     @Test
     fun `should not mark vulnerability as suppressed when Nais suppression is null`() {
-        val result = mapWorkloads(workloadNode(image = imageWithSuppression(null)))
+        val result = mapWorkloads(workloadNode(vulnerabilities = vulnerabilitiesWithSuppression(null)))
 
         assertFalse(result.teams.first().workloads.first().vulnerabilities.first().suppressed)
     }
