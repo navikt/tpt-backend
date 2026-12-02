@@ -62,6 +62,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                                 }
                                               ]
                                             },
+                                            "vulnerabilityCoverage": {"status":"SCANNED"},
                                             "image": {
                                               "name": "test-app",
                                               "tag": "1.0.0"
@@ -235,6 +236,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                 "deployments": {
                                   "nodes": []
                                 },
+                                "vulnerabilityCoverage": {"status":"SCANNED"},
                                 "image": {
                                   "name": "test-app-1",
                                   "tag": "1.0.0"
@@ -274,6 +276,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                 "deployments": {
                                   "nodes": []
                                 },
+                                "vulnerabilityCoverage": {"status":"SCANNED"},
                                 "image": {
                                   "name": "test-app-2",
                                   "tag": "1.0.0"
@@ -369,6 +372,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                 "deployments": {
                                   "nodes": []
                                 },
+                                "vulnerabilityCoverage": {"status":"SCANNED"},
                                 "image": {
                                   "name": "test-app",
                                   "tag": "1.0.0"
@@ -405,7 +409,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                     {
                       "data": {
                         "node": {
-                          "id": "app-1",
+                          "id": "app-1","vulnerabilityCoverage":{"status":"SCANNED"},
                           "vulnerabilities": {
                             "pageInfo": {
                               "hasNextPage": false,
@@ -503,6 +507,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                             "deployments": {
                               "nodes": []
                             },
+                            "vulnerabilityCoverage": {"status":"SCANNED"},
                             "image": {
                               "name": "test-app",
                               "tag": "1.0.0"
@@ -539,6 +544,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                             "deployments": {
                               "nodes": []
                             },
+                            "vulnerabilityCoverage": {"status":"SCANNED"},
                             "image": {
                               "name": "test-job",
                               "tag": "1.0.0"
@@ -605,6 +611,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                             "deployments": {
                                               "nodes": []
                                             },
+                                            "vulnerabilityCoverage": {"status":"SCANNED"},
                                             "image": {
                                               "name": "test-app",
                                               "tag": "1.0.0"
@@ -685,6 +692,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                         "pageInfo": { "hasNextPage": false, "endCursor": null },
                         "nodes": [
                           { "id": "app-1", "name": "app-one", "ingresses": [], "deployments": { "nodes": [] },
+                            "vulnerabilityCoverage": {"status":"SCANNED"},
                             "image": { "name": "app-one", "tag": "1.0.0" },
                             "vulnerabilities": {
                               "pageInfo": { "hasNextPage": true, "endCursor": "cursor-1" },
@@ -694,6 +702,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                 "severity": "HIGH", "package": "pkg", "suppression": null }]
                             }},
                           { "id": "app-2", "name": "app-two", "ingresses": [], "deployments": { "nodes": [] },
+                            "vulnerabilityCoverage": {"status":"SCANNED"},
                             "image": { "name": "app-two", "tag": "1.0.0" },
                             "vulnerabilities": {
                               "pageInfo": { "hasNextPage": true, "endCursor": "cursor-2" },
@@ -721,7 +730,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                                 )
                                 """
                     {
-                      "data": { "node": { "id": "$id", "vulnerabilities": {
+                      "data": { "node": { "id": "$id","vulnerabilityCoverage":{"status":"SCANNED"}, "vulnerabilities": {
                         "pageInfo": { "hasNextPage": false, "endCursor": null },
                         "nodes": [{ "identifier": "$identifier",
                           "vulnerability": { "description": "v",
@@ -777,6 +786,7 @@ class NaisApiClientTeamVulnerabilitiesTest {
                 identifier: String = "CVE-000$id",
             ) = """
             { "id": "app-$id", "name": "app-$id", "ingresses": [], "deployments": { "nodes": [] },
+              "vulnerabilityCoverage": {"status":"SCANNED"},
               "image": { "name": "app-$id", "tag": "1.0.0" },
               "vulnerabilities": {
                 "pageInfo": {

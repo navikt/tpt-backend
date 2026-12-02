@@ -30,6 +30,7 @@ class NaisApiMappersTest {
             )
         ),
         image = null,
+        vulnerabilityCoverage = GraphQLTypes.VulnerabilityCoverage("SCANNED"),
         vulnerabilities = vulnerabilities
     )
 

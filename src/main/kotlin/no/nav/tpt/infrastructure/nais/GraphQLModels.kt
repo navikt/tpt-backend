@@ -29,6 +29,9 @@ query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, 
           name
           tag
         }
+        vulnerabilityCoverage {
+          status
+        }
         vulnerabilities: vulnerabilityFindings(first: $vulnFirst, filter: {suppressed: INCLUDE}) {
           pageInfo {
             hasNextPage
@@ -76,6 +79,9 @@ query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloa
           name
           tag
         }
+        vulnerabilityCoverage {
+          status
+        }
         vulnerabilities: vulnerabilityFindings(first: $vulnFirst, filter: {suppressed: INCLUDE}) {
           pageInfo {
             hasNextPage
@@ -105,6 +111,9 @@ query WorkloadVulnerabilities($workloadId: ID!, $vulnFirst: Int = 50, $vulnAfter
   node(id: $workloadId) {
     id
     ... on Workload {
+      vulnerabilityCoverage {
+        status
+      }
       vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter, filter: {suppressed: INCLUDE}) {
         pageInfo {
           hasNextPage
@@ -181,7 +190,13 @@ object GraphQLTypes {
         val ingresses: List<Ingress> = emptyList(),
         val deployments: Deployments,
         val image: Image?,
+        val vulnerabilityCoverage: VulnerabilityCoverage,
         val vulnerabilities: Vulnerabilities
+    )
+
+    @Serializable
+    data class VulnerabilityCoverage(
+        val status: String
     )
 
     @Serializable
@@ -292,6 +307,7 @@ data class WorkloadVulnerabilitiesResponse(
     @Serializable
     data class Workload(
         val id: String,
+        val vulnerabilityCoverage: GraphQLTypes.VulnerabilityCoverage,
         val vulnerabilities: GraphQLTypes.Vulnerabilities
     )
 }

@@ -39,6 +39,7 @@ class NaisApiClientPaginationEngineTest {
                         "id": "app-1", "name": "app-one",
                         "ingresses": [],
                         "deployments": { "nodes": [] },
+                        "vulnerabilityCoverage": {"status":"SCANNED"},
                         "image": { "name": "img", "tag": "1.0" },
                         "vulnerabilities": {
                           "pageInfo": { "hasNextPage": false, "endCursor": null },
@@ -68,6 +69,7 @@ class NaisApiClientPaginationEngineTest {
                         "id": "app-1", "name": "app-one",
                         "ingresses": [],
                         "deployments": { "nodes": [] },
+                        "vulnerabilityCoverage": {"status":"SCANNED"},
                         "image": { "name": "img", "tag": "1.0" },
                         "vulnerabilities": {
                           "pageInfo": { "hasNextPage": true, "endCursor": "vuln-cursor" },
@@ -103,6 +105,7 @@ class NaisApiClientPaginationEngineTest {
                     "pageInfo": ${cursorJson(workloadCursor)},
                     "nodes": [{
                       "id": "$appId", "name": "$appId", "ingresses": [], "deployments": { "nodes": [] },
+                      "vulnerabilityCoverage": {"status":"SCANNED"},
                       "image": { "name": "img", "tag": "1.0" },
                       "vulnerabilities": {
                         "pageInfo": ${cursorJson(vulnCursor)}, "nodes": [$vulnNodes]
@@ -125,6 +128,7 @@ class NaisApiClientPaginationEngineTest {
                         "id": "$appId", "name": "$appName",
                         "ingresses": [],
                         "deployments": { "nodes": [] },
+                        "vulnerabilityCoverage": {"status":"SCANNED"},
                         "image": { "name": "img", "tag": "1.0" },
                         "vulnerabilities": {
                           "pageInfo": { "hasNextPage": false, "endCursor": null },
@@ -293,6 +297,28 @@ class NaisApiClientPaginationEngineTest {
     }
 
     @Test
+    fun `should reject incomplete scan coverage on finding continuation pages`() = runTest {
+        val requestCount = AtomicInteger(0)
+        val mockEngine = MockEngine { _ ->
+            val content = when (requestCount.incrementAndGet()) {
+                1 -> workloadWithMoreVulnerabilitiesResponse
+                else -> """{"data":{"node":{"id":"app-1","vulnerabilityCoverage":{"status":"PENDING"},
+                  "vulnerabilities":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}
+                }}}"""
+            }
+            respond(ByteReadChannel(content), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+
+        val client = NaisApiClient(createTestHttpClient(mockEngine), "https://api.nais.io", tokenFile.absolutePath)
+
+        val error = assertFailsWith<NaisApiException> {
+            client.getVulnerabilitiesForTeam("test-team")
+        }
+        assertTrue(error.message.orEmpty().contains("PENDING"))
+        assertEquals(2, requestCount.get())
+    }
+
+    @Test
     fun `should fetch only the target node when paginating findings beyond the first workload page`() =
         runTest {
             val mockEngine = MockEngine { request ->
@@ -307,7 +333,7 @@ class NaisApiClientPaginationEngineTest {
                         assertEquals(WORKLOAD_VULNERABILITIES_QUERY, body.getValue("query").jsonPrimitive.content)
                         assertEquals("app-2", variables.getValue("workloadId").jsonPrimitive.content)
                         assertEquals(null, workloadAfter)
-                        """{"data":{"node":{"id":"app-2","vulnerabilities":{
+                        """{"data":{"node":{"id":"app-2","vulnerabilityCoverage":{"status":"SCANNED"},"vulnerabilities":{
                           "pageInfo":{"hasNextPage":false,"endCursor":null},
                           "nodes":[{"identifier":"CVE-2024-0002","severity":"HIGH",
                             "package":"pkg:maven/org.example/lib@1.0.0","vulnerability":null,"suppression":null}]
@@ -349,7 +375,7 @@ class NaisApiClientPaginationEngineTest {
                         } else {
                             "[]"
                         }
-                        """{"data":{"node":{"id":"$id","vulnerabilities":{
+                        """{"data":{"node":{"id":"$id","vulnerabilityCoverage":{"status":"SCANNED"},"vulnerabilities":{
                           "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":$findings
                         }}}}"""
                     } else {
@@ -358,6 +384,7 @@ class NaisApiClientPaginationEngineTest {
                             assertTrue("suppressed: INCLUDE" in query)
                             (1..2).joinToString(",") { id ->
                                 """{"id":"$workloadType-$id","name":"workload-$id","deployments":{"nodes":[]},
+                                  "vulnerabilityCoverage": {"status":"SCANNED"},
                                   "image":{"name":"img","tag":"1.0"},"vulnerabilities":{
                                     "pageInfo":{"hasNextPage":true,"endCursor":"cursor-$workloadType-$id"},
                                     "nodes":[{"identifier":"CVE-2024-0001","severity":"HIGH",

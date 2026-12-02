@@ -153,6 +153,7 @@ class NaisApiClient(
     private suspend fun paginateVulnerabilities(
         workload: GraphQLTypes.WorkloadNode,
     ): GraphQLTypes.WorkloadNode {
+        requireScanned(workload.id, workload.vulnerabilityCoverage)
         val allVulns = workload.vulnerabilities.nodes.toMutableList()
         var vulnCursor = workload.vulnerabilities.pageInfo.endCursor
         var hasMoreVulns = workload.vulnerabilities.pageInfo.hasNextPage
@@ -195,6 +196,7 @@ class NaisApiClient(
             }
             val paginatedWorkload = response.data?.node?.takeIf { it.id == workload.id }
                 ?: throw NaisApiException("Workload ${workload.id} missing from vulnerability page response")
+            requireScanned(workload.id, paginatedWorkload.vulnerabilityCoverage)
             allVulns.addAll(paginatedWorkload.vulnerabilities.nodes)
             hasMoreVulns = paginatedWorkload.vulnerabilities.pageInfo.hasNextPage
             vulnCursor = paginatedWorkload.vulnerabilities.pageInfo.endCursor
@@ -206,6 +208,12 @@ class NaisApiClient(
                 nodes = allVulns
             )
         )
+    }
+
+    private fun requireScanned(workloadId: String, coverage: GraphQLTypes.VulnerabilityCoverage) {
+        if (coverage.status != "SCANNED") {
+            throw NaisApiException("Incomplete vulnerability scan for workload $workloadId: ${coverage.status}")
+        }
     }
 
     override suspend fun getTeamMembershipsForUser(email: String): List<String> {
