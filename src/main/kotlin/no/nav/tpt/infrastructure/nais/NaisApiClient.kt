@@ -384,11 +384,9 @@ class NaisApiClient(
         crossinline buildVulnRequest: (cursor: String?) -> Req,
         crossinline extractWorkload: (Res) -> GraphQLTypes.WorkloadNode?,
     ): GraphQLTypes.WorkloadNode {
-        if (workload.image == null) return workload
-
-        val allVulns = workload.image.vulnerabilities.nodes.toMutableList()
-        var vulnCursor = workload.image.vulnerabilities.pageInfo.endCursor
-        var hasMoreVulns = workload.image.vulnerabilities.pageInfo.hasNextPage
+        val allVulns = workload.vulnerabilities.nodes.toMutableList()
+        var vulnCursor = workload.vulnerabilities.pageInfo.endCursor
+        var hasMoreVulns = workload.vulnerabilities.pageInfo.hasNextPage
 
         while (hasMoreVulns) {
             val response: Res = try {
@@ -410,27 +408,19 @@ class NaisApiClient(
             }
 
             val paginatedWorkload = extractWorkload(response)
-            if (paginatedWorkload?.image != null) {
-                allVulns.addAll(paginatedWorkload.image.vulnerabilities.nodes)
-                hasMoreVulns = paginatedWorkload.image.vulnerabilities.pageInfo.hasNextPage
-                vulnCursor = paginatedWorkload.image.vulnerabilities.pageInfo.endCursor
+            if (paginatedWorkload != null) {
+                allVulns.addAll(paginatedWorkload.vulnerabilities.nodes)
+                hasMoreVulns = paginatedWorkload.vulnerabilities.pageInfo.hasNextPage
+                vulnCursor = paginatedWorkload.vulnerabilities.pageInfo.endCursor
             } else {
                 break
             }
         }
 
-        return GraphQLTypes.WorkloadNode(
-            id = workload.id,
-            name = workload.name,
-            ingresses = workload.ingresses,
-            deployments = workload.deployments,
-            image = GraphQLTypes.Image(
-                name = workload.image.name,
-                tag = workload.image.tag,
-                vulnerabilities = GraphQLTypes.Vulnerabilities(
-                    pageInfo = GraphQLTypes.PageInfo(false, null),
-                    nodes = allVulns
-                )
+        return workload.copy(
+            vulnerabilities = GraphQLTypes.Vulnerabilities(
+                pageInfo = GraphQLTypes.PageInfo(false, null),
+                nodes = allVulns
             )
         )
     }

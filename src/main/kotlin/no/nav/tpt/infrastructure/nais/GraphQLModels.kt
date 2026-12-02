@@ -35,20 +35,22 @@ query ApplicationVulnerabilitiesForUser($email: String!, $teamFirst: Int = 1, $t
               image {
                 name
                 tag
-                vulnerabilities(first: $vulnFirst, after: $vulnAfter) {
-                  pageInfo {
-                    hasNextPage
-                    endCursor
-                  }
-                  nodes {
-                    identifier
+              }
+              vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter) {
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+                nodes {
+                  identifier: vulnerabilityIdentifier
+                  vulnerability {
                     description
-                    vulnerabilityDetailsLink
-                    severity
-                    package
-                    suppression {
-                      state
-                    }
+                    references
+                  }
+                  severity
+                  package: purl
+                  suppression {
+                    state
                   }
                 }
               }
@@ -90,20 +92,22 @@ query JobVulnerabilitiesForUser($email: String!, $teamFirst: Int = 1, $teamAfter
               image {
                 name
                 tag
-                vulnerabilities(first: $vulnFirst, after: $vulnAfter) {
-                  pageInfo {
-                    hasNextPage
-                    endCursor
-                  }
-                  nodes {
-                    identifier
+              }
+              vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter) {
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+                nodes {
+                  identifier: vulnerabilityIdentifier
+                  vulnerability {
                     description
-                    vulnerabilityDetailsLink
-                    severity
-                    package
-                    suppression {
-                      state
-                    }
+                    references
+                  }
+                  severity
+                  package: purl
+                  suppression {
+                    state
                   }
                 }
               }
@@ -141,20 +145,22 @@ query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, 
         image {
           name
           tag
-          vulnerabilities(first: $vulnFirst, after: $vulnAfter) {
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
-            nodes {
-              identifier
+        }
+        vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            identifier: vulnerabilityIdentifier
+            vulnerability {
               description
-              vulnerabilityDetailsLink
-              severity
-              package
-              suppression {
-                state
-              }
+              references
+            }
+            severity
+            package: purl
+            suppression {
+              state
             }
           }
         }
@@ -186,20 +192,22 @@ query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloa
         image {
           name
           tag
-          vulnerabilities(first: $vulnFirst, after: $vulnAfter) {
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
-            nodes {
-              identifier
+        }
+        vulnerabilities: vulnerabilityFindings(first: $vulnFirst, after: $vulnAfter) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            identifier: vulnerabilityIdentifier
+            vulnerability {
               description
-              vulnerabilityDetailsLink
-              severity
-              package
-              suppression {
-                state
-              }
+              references
+            }
+            severity
+            package: purl
+            suppression {
+              state
             }
           }
         }
@@ -261,7 +269,8 @@ object GraphQLTypes {
         val name: String,
         val ingresses: List<Ingress> = emptyList(),
         val deployments: Deployments,
-        val image: Image?
+        val image: Image?,
+        val vulnerabilities: Vulnerabilities
     )
 
     @Serializable
@@ -284,8 +293,7 @@ object GraphQLTypes {
     @Serializable
     data class Image(
         val name: String,
-        val tag: String,
-        val vulnerabilities: Vulnerabilities
+        val tag: String
     )
 
     @Serializable
@@ -300,9 +308,14 @@ object GraphQLTypes {
         val severity: String,
         @SerialName("package")
         val packageName: String?,
-        val description: String?,
-        val vulnerabilityDetailsLink: String?,
+        val vulnerability: Advisory?,
         val suppression: Suppression?
+    )
+
+    @Serializable
+    data class Advisory(
+        val description: String,
+        val references: List<String>
     )
 
     @Serializable

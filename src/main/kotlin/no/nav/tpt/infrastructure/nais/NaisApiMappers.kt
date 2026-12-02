@@ -50,17 +50,17 @@ private fun mapWorkloadNode(
     workloadNode: GraphQLTypes.WorkloadNode,
     workloadType: String
 ): WorkloadData {
-    val vulnerabilities = workloadNode.image?.vulnerabilities?.nodes?.map { vuln ->
+    val vulnerabilities = workloadNode.vulnerabilities.nodes.map { vuln ->
         VulnerabilityData(
             identifier = vuln.identifier,
             severity = vuln.severity,
             packageName = vuln.packageName,
             packageType = PurlParser.extractPackageType(vuln.packageName),
-            description = vuln.description,
-            vulnerabilityDetailsLink = vuln.vulnerabilityDetailsLink,
-            suppressed = vuln.suppression?.state == "SUPPRESSED"
+            description = vuln.vulnerability?.description,
+            vulnerabilityDetailsLink = vuln.vulnerability?.references?.firstOrNull(),
+            suppressed = vuln.suppression != null
         )
-    }?.distinct() ?: emptyList()
+    }.distinct()
 
     return WorkloadData(
         id = workloadNode.id,
@@ -74,5 +74,4 @@ private fun mapWorkloadNode(
         vulnerabilities = vulnerabilities
     )
 }
-
 

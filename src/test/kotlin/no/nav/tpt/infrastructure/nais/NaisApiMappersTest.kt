@@ -24,7 +24,11 @@ class NaisApiMappersTest {
                 )
             )
         ),
-        image = null
+        image = null,
+        vulnerabilities = GraphQLTypes.Vulnerabilities(
+            pageInfo = GraphQLTypes.PageInfo(false, null),
+            nodes = emptyList()
+        )
     )
 
     private fun response(vararg nodes: GraphQLTypes.WorkloadNode) = WorkloadVulnerabilitiesResponse(
