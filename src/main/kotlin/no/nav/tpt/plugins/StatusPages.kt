@@ -5,12 +5,15 @@ import io.ktor.server.application.*
 import io.ktor.server.plugins.statuspages.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
+import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ClosedWriteChannelException
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import no.nav.tpt.domain.ProblemDetail
 import org.slf4j.LoggerFactory
+import java.nio.channels.ClosedChannelException
 
 private val logger = LoggerFactory.getLogger("no.nav.tpt.plugins.StatusPages")
 private const val INTERNAL_SERVER_ERROR_DETAIL = "An unexpected error occurred while processing the request."
@@ -187,7 +190,11 @@ fun Application.configureStatusPages() {
         }
 
         exception<Exception> { call, cause ->
-            if (cause is ClosedWriteChannelException) return@exception
+            if (cause is CancellationException) throw cause
+            if (cause.isClosedConnection()) {
+                logger.debug("Client disconnected for request ${call.request.httpMethod.value} ${call.request.uri}", cause)
+                return@exception
+            }
             logger.error("Unhandled exception for request ${call.request.httpMethod.value} ${call.request.uri}", cause)
             call.respondProblem(
                 HttpStatusCode.InternalServerError,
@@ -201,6 +208,17 @@ fun Application.configureStatusPages() {
             )
         }
     }
+}
+
+private const val MAX_CAUSE_DEPTH = 10
+
+private fun Throwable.isWriteWrapper() = this is ChannelWriteException || this is ClosedWriteChannelException
+
+internal fun Throwable.isClosedConnection(): Boolean {
+    if (!isWriteWrapper()) return false
+    val chain = generateSequence(this) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
+    if (!chain.dropLast(1).all { it.isWriteWrapper() }) return false
+    return chain.last() is ClosedWriteChannelException || chain.last() is ClosedChannelException
 }
 
 private suspend fun ApplicationCall.respondProblem(status: HttpStatusCode, problem: ProblemDetail) {
