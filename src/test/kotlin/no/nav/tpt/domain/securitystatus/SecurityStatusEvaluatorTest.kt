@@ -51,6 +51,25 @@ class SecurityStatusEvaluatorTest {
     )
 
     @Test
+    fun `should recalculate monthly maintenance with newly resolved historical deployments`() {
+        val firstSeen = Instant.parse("2026-08-01T10:00:00Z")
+        val legacy = Instant.parse("2026-07-01T10:00:00Z")
+        val activity = Instant.parse("2026-09-01T10:00:00Z")
+        val at = Instant.parse("2026-11-20T10:00:00Z")
+        val before = workload().copy(firstSeenAt = firstSeen, deployments = listOf(legacy))
+        val after = before.copy(deployments = listOf(legacy, activity))
+        val beforeHistory = evaluator.evaluate("team", emptyList(), listOf(before), at)!!.history
+            .single { it.month == "2026-09" }
+        val afterHistory = evaluator.evaluate("team", emptyList(), listOf(after), at)!!.history
+            .single { it.month == "2026-09" }
+
+        assertEquals(0, beforeHistory.onTrackDays)
+        assertEquals(30, beforeHistory.actNowDays)
+        assertEquals(30, afterHistory.onTrackDays)
+        assertEquals(0, afterHistory.actNowDays)
+    }
+
+    @Test
     fun `should return null when team has no workloads`() {
         assertNull(evaluator.evaluate("team", emptyList(), emptyList(), now))
     }

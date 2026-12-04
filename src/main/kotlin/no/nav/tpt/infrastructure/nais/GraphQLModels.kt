@@ -15,13 +15,27 @@ query ApplicationVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, 
       nodes {
         id
         name
+        teamEnvironment { environment { name } }
+        activityLog(
+          first: 50
+          filter: {activityTypes: [DEPLOYMENT, APPLICATION_UPDATED, GENERIC_KUBERNETES_RESOURCE_CREATED]}
+        ) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            __typename
+            createdAt
+            gitHubActorClaims { repository }
+            ... on ApplicationUpdatedActivityLogEntry {
+              applicationUpdate: data { changedFields { field } }
+            }
+          }
+        }
         ingresses {
           type
         }
         deployments(first: 1) {
           nodes {
             repository
-            environmentName
             createdAt
           }
         }
@@ -68,10 +82,24 @@ query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloa
       nodes {
         id
         name
+        teamEnvironment { environment { name } }
+        activityLog(
+          first: 50
+          filter: {activityTypes: [DEPLOYMENT, JOB_UPDATED, GENERIC_KUBERNETES_RESOURCE_CREATED]}
+        ) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            __typename
+            createdAt
+            gitHubActorClaims { repository }
+            ... on JobUpdatedActivityLogEntry {
+              jobUpdate: data { changedFields { field } }
+            }
+          }
+        }
         deployments(first: 1) {
           nodes {
             repository
-            environmentName
             createdAt
           }
         }
@@ -98,6 +126,30 @@ query JobVulnerabilitiesForTeam($team: Slug!, $workloadFirst: Int = 50, $workloa
             suppression {
               state
             }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+const val WORKLOAD_ACTIVITY_QUERY = $$"""
+query WorkloadActivity($workloadId: ID!, $activityAfter: Cursor!, $activityTypes: [ActivityLogActivityType!]!) {
+  node(id: $workloadId) {
+    id
+    ... on Workload {
+      activityLog(first: 50, after: $activityAfter, filter: {activityTypes: $activityTypes}) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          createdAt
+          gitHubActorClaims { repository }
+          ... on ApplicationUpdatedActivityLogEntry {
+            applicationUpdate: data { changedFields { field } }
+          }
+          ... on JobUpdatedActivityLogEntry {
+            jobUpdate: data { changedFields { field } }
           }
         }
       }
@@ -189,10 +241,42 @@ object GraphQLTypes {
         val name: String,
         val ingresses: List<Ingress> = emptyList(),
         val deployments: Deployments,
+        val teamEnvironment: TeamEnvironment,
+        val activityLog: ActivityLog,
         val image: Image?,
         val vulnerabilityCoverage: VulnerabilityCoverage,
         val vulnerabilities: Vulnerabilities
     )
+
+    @Serializable
+    data class TeamEnvironment(val environment: Environment)
+
+    @Serializable
+    data class Environment(val name: String)
+
+    @Serializable
+    data class ActivityLog(val pageInfo: PageInfo, val nodes: List<Activity>)
+
+    @Serializable
+    data class Activity(
+        @SerialName("__typename") val type: String,
+        val createdAt: String,
+        val gitHubActorClaims: GitHubActorClaims?,
+        val applicationUpdate: ActivityUpdate?,
+        val jobUpdate: ActivityUpdate?,
+    ) {
+        val changedFields: List<ChangedField>?
+            get() = (applicationUpdate ?: jobUpdate)?.changedFields
+    }
+
+    @Serializable
+    data class GitHubActorClaims(val repository: String?)
+
+    @Serializable
+    data class ActivityUpdate(val changedFields: List<ChangedField>)
+
+    @Serializable
+    data class ChangedField(val field: String)
 
     @Serializable
     data class VulnerabilityCoverage(
@@ -214,7 +298,6 @@ object GraphQLTypes {
     @Serializable
     data class Deployment(
         val repository: String?,
-        val environmentName: String?,
         val createdAt: String?
     )
 
@@ -269,6 +352,31 @@ object GraphQLTypes {
         override val message: String,
         override val path: List<String>? = null
     ) : GraphQLErrorInterface
+}
+
+@Serializable
+data class WorkloadActivityRequest(val query: String, val variables: Variables) {
+    @Serializable
+    data class Variables(
+        val workloadId: String,
+        val activityAfter: String,
+        val activityTypes: List<String>,
+    )
+}
+
+@Serializable
+data class WorkloadActivityResponse(
+    val data: Data? = null,
+    val errors: List<GraphQLTypes.GraphQLError>? = null,
+) {
+    @Serializable
+    data class Data(val node: Workload?)
+
+    @Serializable
+    data class Workload(
+        val id: String,
+        val activityLog: GraphQLTypes.ActivityLog?,
+    )
 }
 
 @Serializable

@@ -38,6 +38,8 @@ class NaisApiClientPaginationEngineTest {
                     "nodes": [
                       {
                         "id": "app-1", "name": "app-one",
+                        "teamEnvironment":{"environment":{"name":"prod"}},
+                        "activityLog":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
                         "ingresses": [],
                         "deployments": { "nodes": [] },
                         "vulnerabilityCoverage": {"status":"SCANNED"},
@@ -68,6 +70,8 @@ class NaisApiClientPaginationEngineTest {
                     "nodes": [
                       {
                         "id": "app-1", "name": "app-one",
+                        "teamEnvironment":{"environment":{"name":"prod"}},
+                        "activityLog":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
                         "ingresses": [],
                         "deployments": { "nodes": [] },
                         "vulnerabilityCoverage": {"status":"SCANNED"},
@@ -106,6 +110,8 @@ class NaisApiClientPaginationEngineTest {
                     "pageInfo": ${cursorJson(workloadCursor)},
                     "nodes": [{
                       "id": "$appId", "name": "$appId", "ingresses": [], "deployments": { "nodes": [] },
+                      "teamEnvironment":{"environment":{"name":"prod"}},
+                      "activityLog":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
                       "vulnerabilityCoverage": {"status":"SCANNED"},
                       "image": { "name": "img", "tag": "1.0" },
                       "vulnerabilities": {
@@ -127,6 +133,8 @@ class NaisApiClientPaginationEngineTest {
                     "nodes": [
                       {
                         "id": "$appId", "name": "$appName",
+                        "teamEnvironment":{"environment":{"name":"prod"}},
+                        "activityLog":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
                         "ingresses": [],
                         "deployments": { "nodes": [] },
                         "vulnerabilityCoverage": {"status":"SCANNED"},
@@ -384,6 +392,8 @@ class NaisApiClientPaginationEngineTest {
                             assertTrue("suppressed: INCLUDE" in query)
                             (1..2).joinToString(",") { id ->
                                 """{"id":"$workloadType-$id","name":"workload-$id","deployments":{"nodes":[]},
+                                  "teamEnvironment":{"environment":{"name":"prod"}},
+                                  "activityLog":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},
                                   "vulnerabilityCoverage": {"status":"SCANNED"},
                                   "image":{"name":"img","tag":"1.0"},"vulnerabilities":{
                                     "pageInfo":{"hasNextPage":true,"endCursor":"cursor-$workloadType-$id"},
