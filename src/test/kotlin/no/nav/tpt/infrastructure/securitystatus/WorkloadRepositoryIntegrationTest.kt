@@ -3,9 +3,15 @@ package no.nav.tpt.infrastructure.securitystatus
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import kotlinx.coroutines.test.runTest
+import no.nav.tpt.domain.securitystatus.SecurityStatusConfig
+import no.nav.tpt.domain.securitystatus.SecurityStatusEvaluator
 import no.nav.tpt.domain.securitystatus.WorkloadSnapshot
+import no.nav.tpt.domain.vulnerability.SlaPolicy
 import org.flywaydb.core.Flyway
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.BeforeAll
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
@@ -47,6 +53,37 @@ class WorkloadRepositoryIntegrationTest {
 
     private fun snapshot(id: String, deployedAt: Instant?) =
         WorkloadSnapshot(id, id, "app", "prod-gcp", deployedAt)
+
+    @Test
+    fun `should repair environments and retain deployments when historical metadata is resolved later`() = runTest {
+        val team = "historical-metadata-team"
+        val first = Instant.parse("2026-08-01T10:00:00Z")
+        val second = Instant.parse("2026-11-20T10:00:00Z")
+        val legacy = Instant.parse("2026-07-01T10:00:00Z")
+        val activity = Instant.parse("2026-09-01T10:00:00Z")
+        val id = "historical-metadata"
+        repository.syncTeamWorkloads(team, listOf(snapshot(id, legacy).copy(environment = null)), first)
+        val before = repository.getWorkloadFactsForTeams(listOf(team))
+
+        repository.syncTeamWorkloads(team, listOf(snapshot(id, activity)), second)
+        repository.syncTeamWorkloads(team, listOf(snapshot(id, null)), second)
+        val after = repository.getWorkloadFactsForTeams(listOf(team))
+        assertEquals(listOf(legacy, activity), after.single().deployments.sorted())
+        assertEquals(first, after.single().firstSeenAt)
+        assertEquals("prod-gcp", transaction {
+            Workloads.selectAll().where { Workloads.appNaisId eq id }.single()[Workloads.environment]
+        })
+
+        val evaluator = SecurityStatusEvaluator(SlaPolicy(), SecurityStatusConfig())
+        val beforeSeptember = evaluator.evaluate(team, emptyList(), before, second)!!.history
+            .single { it.month == "2026-09" }
+        val afterSeptember = evaluator.evaluate(team, emptyList(), after, second)!!.history
+            .single { it.month == "2026-09" }
+        assertEquals(0, beforeSeptember.onTrackDays)
+        assertEquals(30, beforeSeptember.actNowDays)
+        assertEquals(30, afterSeptember.onTrackDays)
+        assertEquals(0, afterSeptember.actNowDays)
+    }
 
     @Test
     fun `should keep first seen, accumulate deployments and mark missing workloads removed`() = runTest {

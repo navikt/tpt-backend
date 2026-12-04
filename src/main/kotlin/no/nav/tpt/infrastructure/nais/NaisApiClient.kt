@@ -98,14 +98,14 @@ class NaisApiClient(
     override suspend fun getVulnerabilitiesForTeam(teamSlug: String): UserVulnerabilitiesData {
         val appWorkloads = fetchTeamWorkloads(teamSlug, APP_VULNERABILITIES_FOR_TEAM_QUERY, "applications")
         val jobWorkloads = fetchTeamWorkloads(teamSlug, JOB_VULNERABILITIES_FOR_TEAM_QUERY, "jobs")
-        return mapToUserVulnerabilitiesData(teamSlug, appWorkloads, jobWorkloads)
+        return UserVulnerabilitiesData(listOf(TeamVulnerabilitiesData(teamSlug, appWorkloads + jobWorkloads)))
     }
 
     private suspend fun fetchTeamWorkloads(
         teamSlug: String,
         query: String,
         workloadType: String,
-    ): List<GraphQLTypes.WorkloadNode> {
+    ): List<WorkloadData> {
         val workloads = paginate<TeamWorkloadVulnerabilitiesRequest, TeamWorkloadVulnerabilitiesResponse, GraphQLTypes.WorkloadNode>(
             buildRequest = { cursor ->
                 TeamWorkloadVulnerabilitiesRequest(
@@ -143,10 +143,68 @@ class NaisApiClient(
             workloads.map { workload ->
                 async {
                     paginationSemaphore.withPermit {
-                        paginateVulnerabilities(workload)
+                        val type = if (workloadType == "applications") "app" else "job"
+                        val metadata = resolveMetadata(workload, type)
+                        mapWorkloadNode(paginateVulnerabilities(workload), type, metadata)
                     }
                 }
             }.awaitAll()
+        }
+    }
+
+    private suspend fun resolveMetadata(
+        workload: GraphQLTypes.WorkloadNode,
+        workloadType: String,
+    ): WorkloadMetadataResolver.Metadata {
+        val resolver = WorkloadMetadataResolver(workload, workloadType)
+        var page = workload.activityLog
+        val seenCursors = mutableSetOf<String>()
+        while (true) {
+            resolver.consume(page)
+            if (resolver.settled) return resolver.metadata()
+            val cursor = page.pageInfo.endCursor?.takeIf { it.isNotBlank() }
+                ?: throw NaisApiException("Missing activity cursor for workload ${workload.id}")
+            if (!seenCursors.add(cursor)) {
+                throw NaisApiException("Repeated activity cursor for workload ${workload.id}")
+            }
+            val httpResponse = try {
+                httpClient.post(apiUrl) {
+                    contentType(ContentType.Application.Json)
+                    bearerAuth(readToken())
+                    setBody(
+                        WorkloadActivityRequest(
+                            WORKLOAD_ACTIVITY_QUERY,
+                            WorkloadActivityRequest.Variables(
+                                workload.id,
+                                cursor,
+                                listOf(
+                                    "DEPLOYMENT",
+                                    if (workloadType == "app") "APPLICATION_UPDATED" else "JOB_UPDATED",
+                                    "GENERIC_KUBERNETES_RESOURCE_CREATED",
+                                ),
+                            ),
+                        )
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                throw NaisApiException("HTTP transport error fetching activity for workload ${workload.id}", e)
+            }
+            if (!httpResponse.status.isSuccess()) {
+                throw NaisApiException("HTTP ${httpResponse.status.value} fetching activity for workload ${workload.id}")
+            }
+            val response: WorkloadActivityResponse = httpResponse.body()
+            if (!response.errors.isNullOrEmpty()) {
+                throw NaisApiException(
+                    "GraphQL errors fetching activity for workload ${workload.id}: " +
+                        response.errors.joinToString { "${it.message} at ${it.path}" }
+                )
+            }
+            val node = response.data?.node?.takeIf { it.id == workload.id }
+                ?: throw NaisApiException("Workload ${workload.id} missing from activity page response")
+            page = node.activityLog
+                ?: throw NaisApiException("Missing activity history for workload ${workload.id}")
         }
     }
 

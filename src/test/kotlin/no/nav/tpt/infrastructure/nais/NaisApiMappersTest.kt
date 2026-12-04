@@ -24,11 +24,12 @@ class NaisApiMappersTest {
             nodes = listOf(
                 GraphQLTypes.Deployment(
                     repository = "navikt/test-app",
-                    environmentName = environmentName,
                     createdAt = null
                 )
             )
         ),
+        teamEnvironment = GraphQLTypes.TeamEnvironment(GraphQLTypes.Environment(environmentName ?: "prod-gcp")),
+        activityLog = GraphQLTypes.ActivityLog(GraphQLTypes.PageInfo(false, null), emptyList()),
         image = null,
         vulnerabilityCoverage = GraphQLTypes.VulnerabilityCoverage("SCANNED"),
         vulnerabilities = vulnerabilities
@@ -48,10 +49,18 @@ class NaisApiMappersTest {
             )
         )
 
-    private fun mapWorkloads(vararg nodes: GraphQLTypes.WorkloadNode) = mapToUserVulnerabilitiesData(
-        teamSlug = "test-team",
-        appWorkloads = nodes.toList(),
-        jobWorkloads = emptyList(),
+    private fun mapWorkloads(vararg nodes: GraphQLTypes.WorkloadNode) = UserVulnerabilitiesData(
+        listOf(
+            TeamVulnerabilitiesData(
+                "test-team",
+                nodes.map { node ->
+                    mapWorkloadNode(
+                        node, "app",
+                        WorkloadMetadataResolver(node, "app").apply { consume(node.activityLog) }.metadata(),
+                    )
+                },
+            )
+        )
     )
 
     @Test
@@ -106,7 +115,7 @@ class NaisApiMappersTest {
     }
 
     @Test
-    fun `should map environment name from first deployment node`() {
+    fun `should map environment name directly from team environment`() {
         val result = mapWorkloads(workloadNode(environmentName = "prod-gcp"))
 
         assertEquals("prod-gcp", result.teams.first().workloads.first().environment)
