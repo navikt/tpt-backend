@@ -21,8 +21,12 @@ class NaisApiClient(
 ) : NaisApiService {
     private val logger = LoggerFactory.getLogger(NaisApiClient::class.java)
     private val paginationSemaphore = Semaphore(4)
+    private val ambiguousAdvisoryMessage =
+        Regex(""""([^"]+)" names several vulnerabilities \([^()]+\): invalid argument""")
 
     private data class PaginatedPage<T>(val items: List<T>, val hasNext: Boolean, val endCursor: String?)
+
+    private data class AdvisoryFailure(val workloadId: String, val finding: GraphQLTypes.Vulnerability)
 
     private fun readToken(): String =
         try {
@@ -119,18 +123,19 @@ class NaisApiClient(
                 )
             },
             extractPage = { response ->
-                if (!response.errors.isNullOrEmpty()) {
-                    throw NaisApiException(
-                        "GraphQL errors for team $teamSlug $workloadType: ${response.errors.joinToString { "${it.message} at ${it.path}" }}"
-                    )
-                }
                 val team = response.data?.team
-                    ?: throw NaisApiException("Team $teamSlug not found or no data returned")
                 val connection = when (workloadType) {
-                    "applications" -> team.applications
-                    "jobs" -> team.jobs
+                    "applications" -> team?.applications
+                    "jobs" -> team?.jobs
                     else -> null
-                } ?: return@paginate PaginatedPage(emptyList(), false, null)
+                }
+                handleVulnerabilityErrors(
+                    response.errors, teamSlug, "GraphQL errors for team $teamSlug $workloadType",
+                ) { path ->
+                    connection?.takeIf { team?.slug == teamSlug }?.resolveAdvisoryFailure(path, workloadType)
+                }
+                if (team == null) throw NaisApiException("Team $teamSlug not found or no data returned")
+                if (connection == null) return@paginate PaginatedPage(emptyList(), false, null)
                 PaginatedPage(
                     items = connection.nodes,
                     hasNext = connection.pageInfo.hasNextPage,
@@ -145,7 +150,7 @@ class NaisApiClient(
                     paginationSemaphore.withPermit {
                         val type = if (workloadType == "applications") "app" else "job"
                         val metadata = resolveMetadata(workload, type)
-                        mapWorkloadNode(paginateVulnerabilities(workload), type, metadata)
+                        mapWorkloadNode(paginateVulnerabilities(workload, teamSlug), type, metadata)
                     }
                 }
             }.awaitAll()
@@ -210,6 +215,7 @@ class NaisApiClient(
 
     private suspend fun paginateVulnerabilities(
         workload: GraphQLTypes.WorkloadNode,
+        teamSlug: String,
     ): GraphQLTypes.WorkloadNode {
         if (!isScanned(workload.id, workload.vulnerabilityCoverage)) {
             return workload.withoutFindings(workload.vulnerabilityCoverage)
@@ -248,14 +254,13 @@ class NaisApiClient(
             }
 
             val response: WorkloadVulnerabilitiesResponse = httpResponse.body()
-            if (!response.errors.isNullOrEmpty()) {
-                throw NaisApiException(
-                    "GraphQL errors fetching vulnerabilities for workload ${workload.id}: " +
-                        response.errors.joinToString { "${it.message} at ${it.path}" }
-                )
-            }
             val paginatedWorkload = response.data?.node?.takeIf { it.id == workload.id }
-                ?: throw NaisApiException("Workload ${workload.id} missing from vulnerability page response")
+            handleVulnerabilityErrors(
+                response.errors, teamSlug, "GraphQL errors fetching vulnerabilities for workload ${workload.id}",
+            ) { path -> paginatedWorkload?.resolveAdvisoryFailure(path) }
+            if (paginatedWorkload == null) {
+                throw NaisApiException("Workload ${workload.id} missing from vulnerability page response")
+            }
             if (!isScanned(workload.id, paginatedWorkload.vulnerabilityCoverage)) {
                 return workload.withoutFindings(paginatedWorkload.vulnerabilityCoverage)
             }
@@ -270,6 +275,56 @@ class NaisApiClient(
                 nodes = allVulns
             )
         )
+    }
+
+    private fun handleVulnerabilityErrors(
+        errors: List<GraphQLTypes.GraphQLError>?,
+        teamSlug: String,
+        errorContext: String,
+        resolveFailure: (List<String>) -> AdvisoryFailure?,
+    ) {
+        val failures = errors.orEmpty().map { error ->
+            val failure = error.path?.let(resolveFailure)
+            if (failure == null || !error.isAmbiguousAdvisoryFor(failure.finding)) {
+                throw NaisApiException(
+                    "$errorContext: ${errors.orEmpty().joinToString { "${it.message} at ${it.path}" }}"
+                )
+            }
+            error to failure
+        }
+        failures.forEach { (error, failure) ->
+            logger.error(
+                "Retaining finding without advisory metadata for team {}, workload {}, identifier {}: {} at {}",
+                teamSlug, failure.workloadId, failure.finding.identifier, error.message, error.path,
+            )
+        }
+    }
+
+    private fun GraphQLTypes.GraphQLError.isAmbiguousAdvisoryFor(finding: GraphQLTypes.Vulnerability): Boolean =
+        finding.vulnerability == null &&
+            ambiguousAdvisoryMessage.matchEntire(message)?.groupValues?.get(1) == finding.identifier
+
+    private fun GraphQLTypes.WorkloadConnection.resolveAdvisoryFailure(
+        path: List<String>,
+        workloadType: String,
+    ): AdvisoryFailure? {
+        if (path.take(3) != listOf("team", workloadType, "nodes")) return null
+        val workload = path.getOrNull(3)?.toIntOrNull()?.let { nodes.getOrNull(it) } ?: return null
+        return workload.vulnerabilities.findingAt(path.drop(4))?.let { AdvisoryFailure(workload.id, it) }
+    }
+
+    private fun WorkloadVulnerabilitiesResponse.Workload.resolveAdvisoryFailure(
+        path: List<String>,
+    ): AdvisoryFailure? {
+        if (path.firstOrNull() != "node") return null
+        return vulnerabilities.findingAt(path.drop(1))?.let { AdvisoryFailure(id, it) }
+    }
+
+    private fun GraphQLTypes.Vulnerabilities.findingAt(path: List<String>): GraphQLTypes.Vulnerability? {
+        if (path.size != 4 || path[0] != "vulnerabilities" || path[1] != "nodes" || path[3] != "vulnerability") {
+            return null
+        }
+        return path[2].toIntOrNull()?.let { nodes.getOrNull(it) }
     }
 
     private fun isScanned(workloadId: String, coverage: GraphQLTypes.VulnerabilityCoverage): Boolean {
