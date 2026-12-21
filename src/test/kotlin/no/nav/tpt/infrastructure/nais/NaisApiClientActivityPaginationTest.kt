@@ -22,6 +22,7 @@ import no.nav.tpt.plugins.NaisApiException
 import java.io.File
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.*
 
 class NaisApiClientActivityPaginationTest {
@@ -103,7 +104,7 @@ class NaisApiClientActivityPaginationTest {
                 workload("$type-dev", "dev-gcp", scanned = false,
                     activity = page(listOf(activity(eventType, repository = "navikt/dev")), "a1", true)),
             )
-            val requests = mutableListOf<Pair<String, String>>()
+            val requests = ConcurrentLinkedQueue<Pair<String, String>>()
             val engine = MockEngine { request ->
                 val body = requestBody(request)
                 val query = body.getValue("query").jsonPrimitive.content

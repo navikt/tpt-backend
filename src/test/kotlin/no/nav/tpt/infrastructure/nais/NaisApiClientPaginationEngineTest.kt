@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import no.nav.tpt.plugins.NaisApiException
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -367,7 +368,7 @@ class NaisApiClientPaginationEngineTest {
     fun `should include suppressed findings and keep cursors scoped to sibling applications and jobs`() =
         runTest {
             listOf("applications", "jobs").forEach { workloadType ->
-                val continuationIds = mutableSetOf<String>()
+                val continuationIds = ConcurrentHashMap.newKeySet<String>()
                 val mockEngine = MockEngine { request ->
                     val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
                     val query = body.getValue("query").jsonPrimitive.content
