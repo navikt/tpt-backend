@@ -28,6 +28,11 @@ Docker images use distroless bases. Prefer testcontainers over mocking where pra
   access token is used once to start a Copilot task via the Agent Tasks API
   (`X-GitHub-Api-Version: 2026-03-10`) and then revoked. Only the App's client ID and secret are used — no
   installation token, private key, webhooks or polling. Dedup state lives in `copilot_remediations`.
+- **appsec-notifiers (Slack digests)**: Stateless delivery service called with an M2M token
+  (`api://<cluster>.appsec.appsec-notifiers/.default`, outbound rule in `.nais/nais.yaml`). TPT owns
+  subscriptions, ledger, outbox and scheduling; the notifier validates channels and posts messages.
+  `NOTIFIER_URL` (default `http://appsec-notifiers`) and `TPT_URL` (link base in digests, default
+  `https://tpt.ansatt.nav.no`).
 
 ## Key Architectural Principles
 

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.Json
 import no.nav.tpt.plugins.DependenciesPlugin
 import no.nav.tpt.plugins.configureAuthentication
 import no.nav.tpt.plugins.configureGcveSync
+import no.nav.tpt.plugins.configureNotificationDigests
 import no.nav.tpt.plugins.configureStatusPages
 import no.nav.tpt.plugins.configureVulnerabilityDataSync
 import no.nav.tpt.plugins.configureSseEventLog
@@ -38,6 +39,7 @@ import no.nav.tpt.metrics.TPTMetrics
 import no.nav.tpt.routes.dataCollectorRoutes
 import no.nav.tpt.routes.dataCollectorCallbackRoutes
 import no.nav.tpt.routes.copilotRemediationRoutes
+import no.nav.tpt.routes.notificationRoutes
 
 fun main() {
     embeddedServer(Netty, port = 8080, host = "0.0.0.0", module = Application::module)
@@ -84,6 +86,7 @@ fun Application.module() {
     configureVulnerabilityDataSync()
     configureGcveSync()
     configureSseEventLog()
+    configureNotificationDigests()
 
     routing {
         swaggerUI(path = "swagger", swaggerFile = "openapi.yaml")
@@ -98,5 +101,6 @@ fun Application.module() {
         dataCollectorRoutes()
         dataCollectorCallbackRoutes()
         copilotRemediationRoutes()
+        notificationRoutes()
     }
 }

@@ -59,6 +59,14 @@ suspend fun upsertCves(cves: List<GcveCveData>) {
 - Suppression (from Nais) is tracked in `workload_vulnerabilities.suppressed_at`. Suppressed rows are excluded from all "current" queries, and the lifecycle query treats `suppressed_at` as resolution. Lifting a suppression records a gap with `suppressed = true`, and the SLA deadline restarts from that gap's `reappeared_at`.
 - Rows suppressed before the switch to Nais v0s have `legacy_suppressed = true` and stay suppressed until v0s reports a suppression for them, because v13s assessments are not migrated automatically. After that, v0s is authoritative.
 
+## Slack Notification Digests
+
+- `notification_subscriptions` holds per-team digest settings (threshold band, workload/environment filters, weekdays + hour in Europe/Oslo) and `next_due_at`. Destination status becomes `BROKEN` when the notifier returns 422 and is reset by saving the subscription.
+- `notification_ledger` records what each subscription has been told, keyed by `(subscription_id, app_nais_id, cve_id, package_name)` with `''` for a missing package. An item is notified when it is new, has a newer active period (`max(discovered_at, latest gap reappeared_at)`), or escalates from PRIORITIZE to IMMEDIATELY within the same period. The band in the ledger is never lowered within a period.
+- Saving settings baselines the ledger with vulnerabilities that start qualifying only because of the change, so they are not notified. If the team sync is incomplete, `baseline_pending` defers it to the digest job.
+- `notification_digests` is an outbox with at most one `PENDING` digest per subscription. `NotificationDigestJob` (leader-only, every 60s) claims due digests with `FOR UPDATE SKIP LOCKED` and a lease, sends them with a stable `deliveryId`, and writes the ledger only after a successful send. Transient failures retry with backoff (or `Retry-After`) for up to 24h; then the digest is `FAILED` and its items roll into the next digest. 400 and 422 fail immediately. Completed digests are purged after 90 days.
+- Digests are only built for teams where `last_sync_complete` is true, from vulnerabilities that are active and not suppressed at build time.
+
 ## Performance
 
 - **Database Indexes**: Proper indexes on frequently queried fields

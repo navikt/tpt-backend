@@ -46,6 +46,14 @@ import no.nav.tpt.infrastructure.github.copilot.CopilotRemediationService
 import no.nav.tpt.infrastructure.github.copilot.FakeCopilotAgentTasksClient
 import no.nav.tpt.infrastructure.github.copilot.GitHubUserAuthClient
 import no.nav.tpt.infrastructure.github.copilot.InMemoryCopilotRemediationRepository
+import no.nav.tpt.infrastructure.notification.FakeNotifierClient
+import no.nav.tpt.infrastructure.notification.InMemoryNotificationRepository
+import no.nav.tpt.infrastructure.notification.NotificationDigestJob
+import no.nav.tpt.infrastructure.notification.NotificationEvaluator
+import no.nav.tpt.infrastructure.notification.NotificationRepository
+import no.nav.tpt.infrastructure.notification.NotificationService
+import no.nav.tpt.infrastructure.notification.NotifierClient
+import no.nav.tpt.routes.notificationRoutes
 
 fun Application.installTestDependencies(
     tokenIntrospectionService: TokenIntrospectionService = MockTokenIntrospectionService(),
@@ -62,6 +70,8 @@ fun Application.installTestDependencies(
     copilotAuthClient: GitHubUserAuthClient? = null,
     copilotTasksClient: CopilotAgentTasksClient = FakeCopilotAgentTasksClient(),
     copilotRemediationRepository: CopilotRemediationRepository = InMemoryCopilotRemediationRepository(),
+    notificationRepository: NotificationRepository = InMemoryNotificationRepository(),
+    notifierClient: NotifierClient = FakeNotifierClient(),
 ) {
     val client = httpClient ?: HttpClient(MockEngine) {
         engine {
@@ -176,6 +186,13 @@ fun Application.installTestDependencies(
 
     val datacollectorRepository = dataCollectorRepository ?: FakeDatacollectorRepository()
 
+    val notificationEvaluator = NotificationEvaluator(
+        repository = notificationRepository,
+        riskAssessor = riskAssessor,
+        immediatelyThreshold = testConfig.riskThresholdCritical,
+        prioritizeThreshold = testConfig.riskThresholdHigh,
+    )
+
     val dependencies = Dependencies(
         appConfig = testConfig,
         tokenIntrospectionService = tokenIntrospectionService,
@@ -212,6 +229,20 @@ fun Application.installTestDependencies(
             gitHubVulnerabilityService = gitHubVulnerabilityService,
             vulnerabilityEnrichmentService = vulnService,
         ),
+        notificationService = NotificationService(
+            repository = notificationRepository,
+            evaluator = notificationEvaluator,
+            notifierClient = notifierClient,
+            naisApiService = naisApiService,
+            userContextService = actualUserContextService,
+            adminAuthorizationService = actualAdminAuthorizationService,
+        ),
+        notificationDigestJob = NotificationDigestJob(
+            repository = notificationRepository,
+            evaluator = notificationEvaluator,
+            notifierClient = notifierClient,
+            tptUrl = testConfig.tptUrl,
+        ),
     )
 
     attributes.put(DependenciesKey, dependencies)
@@ -231,6 +262,8 @@ fun Application.testModule(
     copilotAuthClient: GitHubUserAuthClient? = null,
     copilotTasksClient: CopilotAgentTasksClient = FakeCopilotAgentTasksClient(),
     copilotRemediationRepository: CopilotRemediationRepository = InMemoryCopilotRemediationRepository(),
+    notificationRepository: NotificationRepository = InMemoryNotificationRepository(),
+    notifierClient: NotifierClient = FakeNotifierClient(),
 ) {
     installTestDependencies(
         tokenIntrospectionService,
@@ -246,6 +279,8 @@ fun Application.testModule(
         copilotAuthClient = copilotAuthClient,
         copilotTasksClient = copilotTasksClient,
         copilotRemediationRepository = copilotRemediationRepository,
+        notificationRepository = notificationRepository,
+        notifierClient = notifierClient,
     )
 
     install(SSE)
@@ -271,5 +306,6 @@ fun Application.testModule(
         dataCollectorRoutes()
         dataCollectorCallbackRoutes()
         copilotRemediationRoutes()
+        notificationRoutes()
     }
 }

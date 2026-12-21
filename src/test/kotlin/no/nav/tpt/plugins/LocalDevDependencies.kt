@@ -177,6 +177,18 @@ val LocalDevDependenciesPlugin = createApplicationPlugin(name = "LocalDevDepende
     val dataCollector = FakeDataCollector()
     val datacollectorRepository = FakeDatacollectorRepository()
 
+    val notificationRepository = no.nav.tpt.infrastructure.notification.NotificationRepositoryImpl(database)
+    val notifierClient = no.nav.tpt.infrastructure.notification.FakeNotifierClient()
+    val notificationEvaluator = no.nav.tpt.infrastructure.notification.NotificationEvaluator(
+        repository = notificationRepository,
+        riskAssessor = no.nav.tpt.infrastructure.enrichment.VulnerabilityRiskAssessor(
+            localGcveRepository,
+            no.nav.tpt.domain.risk.DefaultRiskScorer(),
+        ),
+        immediatelyThreshold = config.riskThresholdCritical,
+        prioritizeThreshold = config.riskThresholdHigh,
+    )
+
     val dependencies = Dependencies(
         appConfig = config,
         tokenIntrospectionService = tokenIntrospectionService,
@@ -221,6 +233,20 @@ val LocalDevDependenciesPlugin = createApplicationPlugin(name = "LocalDevDepende
             vulnerabilityRepository = mockVulnerabilityRepository,
             gitHubVulnerabilityService = gitHubVulnerabilityService,
             vulnerabilityEnrichmentService = vulnService,
+        ),
+        notificationService = no.nav.tpt.infrastructure.notification.NotificationService(
+            repository = notificationRepository,
+            evaluator = notificationEvaluator,
+            notifierClient = notifierClient,
+            naisApiService = naisApiService,
+            userContextService = userContextService,
+            adminAuthorizationService = adminAuthorizationService,
+        ),
+        notificationDigestJob = no.nav.tpt.infrastructure.notification.NotificationDigestJob(
+            repository = notificationRepository,
+            evaluator = notificationEvaluator,
+            notifierClient = notifierClient,
+            tptUrl = config.tptUrl,
         ),
     )
 
