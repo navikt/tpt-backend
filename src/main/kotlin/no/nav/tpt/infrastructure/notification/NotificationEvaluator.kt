@@ -27,8 +27,8 @@ class NotificationEvaluator(
     private val immediatelyThreshold: Double,
     private val prioritizeThreshold: Double,
 ) {
-    suspend fun assess(teamSlug: String): List<AssessedVulnerability> {
-        val candidates = repository.findActiveCandidates(teamSlug)
+    suspend fun assess(teamSlug: String): List<AssessedVulnerability>? {
+        val candidates = repository.findActiveCandidatesIfSyncComplete(teamSlug) ?: return null
         val assessments = riskAssessor.assess(candidates.map { it.toRiskInput() })
         return candidates.zip(assessments) { candidate, assessment ->
             val score = assessment.risk.score

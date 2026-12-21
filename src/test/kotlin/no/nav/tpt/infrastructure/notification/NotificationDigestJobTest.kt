@@ -42,6 +42,8 @@ import java.time.Instant
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 @Testcontainers
@@ -215,15 +217,70 @@ class NotificationDigestJobTest {
         assertTrue(repository.hasPendingDigest(subscription.id))
 
         notifier.digestResults += NotifierResult.Failure(504, "upstream-timeout", null)
+        now = now.plus(Duration.ofMinutes(2))
+        job.runOnce()
+
+        assertEquals(2, notifier.sentDigests.size)
+        assertTrue(repository.hasPendingDigest(subscription.id))
+
         now = now.plus(Duration.ofHours(25))
+        job.runOnce()
+
+        assertEquals(2, notifier.sentDigests.size)
+        assertFalse(repository.hasPendingDigest(subscription.id))
+
         job.runOnce()
 
         assertEquals(3, notifier.sentDigests.size)
         val (first, retry, rolledOver) = notifier.sentDigests
         assertEquals(first.deliveryId, retry.deliveryId)
-        assertTrue(rolledOver.deliveryId != first.deliveryId)
+        assertNotEquals(first.deliveryId, rolledOver.deliveryId)
         assertEquals(listOf("CVE-2026-0001"), rolledOver.items.map { it.cveId })
         assertEquals(1, repository.getLedger(subscription.id).size)
+    }
+
+    @Test
+    fun `should discard pending digest when the destination changes`() = runTest {
+        insertVulnerability("app-a", "CVE-2026-0001", "CRITICAL")
+        val subscription = saveSubscription()
+        notifier.digestResults += NotifierResult.Failure(502, "upstream-error", null)
+        job.runOnce()
+        assertTrue(repository.hasPendingDigest(subscription.id))
+
+        service.update("member@nav.no", emptyList(), team, subscription.id, request().copy(channelId = "C9999999999"))
+        now = now.plus(Duration.ofMinutes(5))
+        job.runOnce()
+
+        assertFalse(repository.hasPendingDigest(subscription.id))
+        assertEquals(listOf("C0123456789"), notifier.sentDigests.map { it.destination.channelId })
+        assertTrue(repository.getLedger(subscription.id).isEmpty())
+    }
+
+    @Test
+    fun `should not schedule a digest when settings changed after they were read`() = runTest {
+        val subscription = saveSubscription()
+
+        val stale = repository.scheduleDigest(
+            subscriptionId = subscription.id,
+            expectedChangedAt = subscription.changedAt.minusSeconds(1),
+            expectedNextDueAt = subscription.nextDueAt!!,
+            nextDueAt = now.plus(Duration.ofDays(7)),
+            periodEnd = now,
+            digest = null,
+        )
+
+        assertFalse(stale)
+        assertEquals(subscription.nextDueAt, repository.getSubscription(team, subscription.id)!!.nextDueAt)
+    }
+
+    @Test
+    fun `should reject new subscription when the team limit is reached`() = runTest {
+        val existing = saveSubscription()
+        val another = existing.copy(id = UUID.randomUUID())
+
+        assertFalse(repository.saveSubscription(another, emptyList(), maxPerTeam = 1))
+        assertTrue(repository.saveSubscription(existing, emptyList(), maxPerTeam = 1))
+        assertEquals(1, repository.countSubscriptions(team))
     }
 
     @Test

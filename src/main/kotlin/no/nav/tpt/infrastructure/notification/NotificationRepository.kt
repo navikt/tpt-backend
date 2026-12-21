@@ -37,7 +37,12 @@ interface NotificationRepository {
     suspend fun listSubscriptions(teamSlug: String): List<NotificationSubscription>
     suspend fun getSubscription(teamSlug: String, id: UUID): NotificationSubscription?
     suspend fun countSubscriptions(teamSlug: String): Long
-    suspend fun saveSubscription(subscription: NotificationSubscription, baseline: List<LedgerEntry>)
+    suspend fun saveSubscription(
+        subscription: NotificationSubscription,
+        baseline: List<LedgerEntry>,
+        maxPerTeam: Int? = null,
+        discardPendingDigests: Boolean = false,
+    ): Boolean
     suspend fun deleteSubscription(teamSlug: String, id: UUID): Boolean
     suspend fun setDestinationStatus(id: UUID, status: DestinationStatus, error: String?)
     suspend fun findBaselinePending(): List<NotificationSubscription>
@@ -45,19 +50,19 @@ interface NotificationRepository {
     suspend fun findDueSubscriptions(now: Instant): List<NotificationSubscription>
     suspend fun latestDeliveries(subscriptionIds: Collection<UUID>): Map<UUID, DigestDelivery>
 
-    suspend fun isTeamSyncComplete(teamSlug: String): Boolean
-    suspend fun findActiveCandidates(teamSlug: String): List<CandidateVulnerability>
+    suspend fun findActiveCandidatesIfSyncComplete(teamSlug: String): List<CandidateVulnerability>?
     suspend fun getLedger(subscriptionId: UUID): Map<LedgerKey, LedgerEntry>
 
     suspend fun hasPendingDigest(subscriptionId: UUID): Boolean
     suspend fun scheduleDigest(
         subscriptionId: UUID,
+        expectedChangedAt: Instant,
         expectedNextDueAt: Instant,
         nextDueAt: Instant,
         periodEnd: Instant,
         digest: NewDigest?,
     ): Boolean
-    suspend fun claimDueDigests(now: Instant, leaseUntil: Instant, limit: Int): List<DueDigest>
+    suspend fun claimDueDigest(now: Instant, leaseUntil: Instant): DueDigest?
     suspend fun markDigestSent(id: UUID, channelId: String, ts: String, now: Instant): Boolean
     suspend fun markDigestRetry(id: UUID, nextAttemptAt: Instant, error: String)
     suspend fun markDigestFailed(id: UUID, error: String, now: Instant, destinationRejected: Boolean)

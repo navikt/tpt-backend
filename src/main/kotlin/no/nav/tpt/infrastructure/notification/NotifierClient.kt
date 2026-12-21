@@ -13,6 +13,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -30,8 +32,12 @@ data class NotifierDigestRequest(
     val totalCount: Int,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class NotifierDestination(val type: String = "slack", val channelId: String)
+data class NotifierDestination(
+    @EncodeDefault val type: String = "slack",
+    val channelId: String,
+)
 
 @Serializable
 data class NotifierPeriod(val from: String, val to: String)

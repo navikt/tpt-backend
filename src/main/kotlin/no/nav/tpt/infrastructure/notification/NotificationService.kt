@@ -64,7 +64,7 @@ class NotificationService(
     ): NotificationSubscriptionDto {
         requireEdit(email, groups, teamSlug)
         if (repository.countSubscriptions(teamSlug) >= MAX_SUBSCRIPTIONS_PER_TEAM) {
-            throw ConflictException("Team $teamSlug already has $MAX_SUBSCRIPTIONS_PER_TEAM notification subscriptions")
+            throw subscriptionLimitReached(teamSlug)
         }
         return save(existing = null, id = UUID.randomUUID(), teamSlug = teamSlug, email = email, request = request)
     }
@@ -127,12 +127,9 @@ class NotificationService(
 
         val previous = existing?.takeUnless { it.baselinePending }?.settings
         val needsBaseline = settings.enabled && (previous == null || previous.qualificationKey() != settings.qualificationKey())
-        val syncComplete = needsBaseline && repository.isTeamSyncComplete(teamSlug)
-        val baseline = if (syncComplete) {
-            NotificationEvaluator.baseline(evaluator.assess(teamSlug), previous, settings)
-        } else {
-            emptyList()
-        }
+        val assessed = if (needsBaseline) evaluator.assess(teamSlug) else null
+        val syncComplete = assessed != null
+        val baseline = assessed?.let { NotificationEvaluator.baseline(it, previous, settings) } ?: emptyList()
         val baselinePending = settings.enabled &&
             ((needsBaseline && !syncComplete) || (!needsBaseline && existing?.baselinePending == true))
 
@@ -149,10 +146,19 @@ class NotificationService(
             changedBy = email,
             changedAt = now,
         )
-        repository.saveSubscription(subscription, baseline)
+        val saved = repository.saveSubscription(
+            subscription = subscription,
+            baseline = baseline,
+            maxPerTeam = if (existing == null) MAX_SUBSCRIPTIONS_PER_TEAM else null,
+            discardPendingDigests = existing != null && existing.settings.deliveryKey() != settings.deliveryKey(),
+        )
+        if (!saved) throw subscriptionLimitReached(teamSlug)
         logger.info("Saved notification subscription $id for team $teamSlug (baseline ${baseline.size}, pending $baselinePending)")
         return subscription.toDto(repository.latestDeliveries(listOf(id))[id])
     }
+
+    private fun subscriptionLimitReached(teamSlug: String) =
+        ConflictException("Team $teamSlug already has $MAX_SUBSCRIPTIONS_PER_TEAM notification subscriptions")
 
     private suspend fun canEdit(email: String, groups: List<String>, teamSlug: String): Boolean =
         adminAuthorizationService.isAdmin(groups) || teamSlug in naisApiService.getTeamMembershipsForUser(email)
@@ -199,6 +205,8 @@ class NotificationService(
     }
 
     private fun SubscriptionSettings.qualificationKey() = listOf(enabled, threshold, workloads, environments)
+
+    private fun SubscriptionSettings.deliveryKey() = qualificationKey() + channelId
 
     private fun NotifierResult.Failure.toApiException(): Exception = when {
         destinationRejected -> UnprocessableEntityException(

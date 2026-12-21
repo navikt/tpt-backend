@@ -21,9 +21,17 @@ class InMemoryNotificationRepository(
 
     override suspend fun countSubscriptions(teamSlug: String) = listSubscriptions(teamSlug).size.toLong()
 
-    override suspend fun saveSubscription(subscription: NotificationSubscription, baseline: List<LedgerEntry>) {
+    override suspend fun saveSubscription(
+        subscription: NotificationSubscription,
+        baseline: List<LedgerEntry>,
+        maxPerTeam: Int?,
+        discardPendingDigests: Boolean,
+    ): Boolean {
+        val others = subscriptions.values.count { it.teamSlug == subscription.teamSlug && it.id != subscription.id }
+        if (maxPerTeam != null && others >= maxPerTeam) return false
         subscriptions[subscription.id] = subscription
         merge(subscription.id, baseline)
+        return true
     }
 
     override suspend fun deleteSubscription(teamSlug: String, id: UUID): Boolean {
@@ -51,9 +59,7 @@ class InMemoryNotificationRepository(
 
     override suspend fun latestDeliveries(subscriptionIds: Collection<UUID>): Map<UUID, DigestDelivery> = emptyMap()
 
-    override suspend fun isTeamSyncComplete(teamSlug: String) = teamSyncComplete
-
-    override suspend fun findActiveCandidates(teamSlug: String) = candidates
+    override suspend fun findActiveCandidatesIfSyncComplete(teamSlug: String) = candidates.takeIf { teamSyncComplete }
 
     override suspend fun getLedger(subscriptionId: UUID): Map<LedgerKey, LedgerEntry> = ledgers[subscriptionId].orEmpty()
 
@@ -61,13 +67,14 @@ class InMemoryNotificationRepository(
 
     override suspend fun scheduleDigest(
         subscriptionId: UUID,
+        expectedChangedAt: Instant,
         expectedNextDueAt: Instant,
         nextDueAt: Instant,
         periodEnd: Instant,
         digest: NewDigest?,
     ) = error("Not supported in memory")
 
-    override suspend fun claimDueDigests(now: Instant, leaseUntil: Instant, limit: Int) = emptyList<DueDigest>()
+    override suspend fun claimDueDigest(now: Instant, leaseUntil: Instant): DueDigest? = null
 
     override suspend fun markDigestSent(id: UUID, channelId: String, ts: String, now: Instant) = false
 

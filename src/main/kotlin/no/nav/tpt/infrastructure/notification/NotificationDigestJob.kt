@@ -2,6 +2,7 @@ package no.nav.tpt.infrastructure.notification
 
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import no.nav.tpt.domain.notification.NotificationSubscription
 import org.slf4j.LoggerFactory
 import java.time.Duration
@@ -22,6 +23,7 @@ class NotificationDigestJob(
         const val MAX_DIGEST_ITEMS = 50
         private const val SEND_BATCH_SIZE = 10
         val LEASE: Duration = Duration.ofMinutes(2)
+        val SEND_TIMEOUT: Duration = Duration.ofMinutes(1)
         val MAX_DELIVERY_WINDOW: Duration = Duration.ofHours(24)
         val MAX_BACKOFF: Duration = Duration.ofHours(1)
         val DIGEST_RETENTION: Duration = Duration.ofDays(90)
@@ -40,8 +42,7 @@ class NotificationDigestJob(
     suspend fun resolvePendingBaselines() {
         repository.findBaselinePending().groupBy { it.teamSlug }.forEach { (teamSlug, subscriptions) ->
             guarded("resolve baselines for $teamSlug") {
-                if (!repository.isTeamSyncComplete(teamSlug)) return@guarded
-                val assessed = evaluator.assess(teamSlug)
+                val assessed = evaluator.assess(teamSlug) ?: return@guarded
                 subscriptions.forEach { subscription ->
                     val baseline = NotificationEvaluator.qualifying(assessed, subscription.settings).mapNotNull { it.ledgerEntry }
                     repository.completeBaseline(subscription.id, baseline)
@@ -54,8 +55,7 @@ class NotificationDigestJob(
         val now = clock()
         repository.findDueSubscriptions(now).groupBy { it.teamSlug }.forEach { (teamSlug, subscriptions) ->
             guarded("schedule digests for $teamSlug") {
-                if (!repository.isTeamSyncComplete(teamSlug)) return@guarded
-                val assessed = evaluator.assess(teamSlug)
+                val assessed = evaluator.assess(teamSlug) ?: return@guarded
                 subscriptions.forEach { subscription ->
                     guarded("schedule digest for subscription ${subscription.id}") {
                         scheduleDigest(subscription, assessed, now)
@@ -73,25 +73,42 @@ class NotificationDigestJob(
         )
         val digest = candidates.takeIf { it.isNotEmpty() }?.let { buildDigest(subscription, it, now) }
         val nextDueAt = NotificationSchedule.nextDueAt(subscription.settings.weekdays, subscription.settings.hour, now)
-        val scheduled = repository.scheduleDigest(subscription.id, subscription.nextDueAt!!, nextDueAt, now, digest)
+        val scheduled = repository.scheduleDigest(
+            subscriptionId = subscription.id,
+            expectedChangedAt = subscription.changedAt,
+            expectedNextDueAt = subscription.nextDueAt!!,
+            nextDueAt = nextDueAt,
+            periodEnd = now,
+            digest = digest,
+        )
         if (scheduled && digest != null) {
             logger.info("Scheduled digest ${digest.id} with ${candidates.size} items for subscription ${subscription.id}")
         }
     }
 
     suspend fun sendDueDigests() {
-        val now = clock()
-        repository.claimDueDigests(now, now.plus(LEASE), SEND_BATCH_SIZE).forEach { digest ->
-            guarded("send digest ${digest.id}") {
-                when (val result = notifierClient.sendDigest(digest.request)) {
-                    is NotifierResult.Success -> {
-                        val ref = result.value.messageRef
-                        repository.markDigestSent(digest.id, ref.channelId, ref.ts, clock())
-                        logger.info("Delivered digest ${digest.id} (alreadyDelivered=${result.value.alreadyDelivered})")
-                    }
-                    is NotifierResult.Failure -> handleFailure(digest, result)
-                }
+        repeat(SEND_BATCH_SIZE) {
+            val now = clock()
+            val digest = repository.claimDueDigest(now, now.plus(LEASE)) ?: return
+            guarded("send digest ${digest.id}") { sendDigest(digest, now) }
+        }
+    }
+
+    private suspend fun sendDigest(digest: DueDigest, now: Instant) {
+        if (now.isAfter(digest.createdAt.plus(MAX_DELIVERY_WINDOW))) {
+            logger.warn("Digest ${digest.id} expired before it could be delivered")
+            repository.markDigestFailed(digest.id, "Delivery window expired", now, destinationRejected = false)
+            return
+        }
+        val result = withTimeoutOrNull(SEND_TIMEOUT.toMillis()) { notifierClient.sendDigest(digest.request) }
+            ?: NotifierResult.Failure(status = null, type = "timeout", detail = "Notifier call timed out")
+        when (result) {
+            is NotifierResult.Success -> {
+                val ref = result.value.messageRef
+                repository.markDigestSent(digest.id, ref.channelId, ref.ts, clock())
+                logger.info("Delivered digest ${digest.id} (alreadyDelivered=${result.value.alreadyDelivered})")
             }
+            is NotifierResult.Failure -> handleFailure(digest, result)
         }
     }
 
