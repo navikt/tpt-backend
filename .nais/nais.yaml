@@ -28,6 +28,7 @@ spec:
     outbound:
       rules:
         - application: tpt-data-collector
+        - application: appsec-notifiers
       external:
         - host: teamkatalog-api.intern.nav.no
         - host: console.nav.cloud.nais.io

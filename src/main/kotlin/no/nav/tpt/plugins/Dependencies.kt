@@ -52,6 +52,11 @@ import no.nav.tpt.infrastructure.github.copilot.CopilotRemediationService
 import no.nav.tpt.infrastructure.github.copilot.GitHubUserAuthClientImpl
 import no.nav.tpt.infrastructure.nais.NaisApiClient
 import no.nav.tpt.infrastructure.nais.NaisApiService
+import no.nav.tpt.infrastructure.notification.HttpNotifierClient
+import no.nav.tpt.infrastructure.notification.NotificationDigestJob
+import no.nav.tpt.infrastructure.notification.NotificationEvaluator
+import no.nav.tpt.infrastructure.notification.NotificationRepositoryImpl
+import no.nav.tpt.infrastructure.notification.NotificationService
 import no.nav.tpt.infrastructure.sse.SseEventBus
 import no.nav.tpt.infrastructure.sse.SseEventLogListener
 import no.nav.tpt.infrastructure.sse.SseEventLogRepository
@@ -94,6 +99,8 @@ class Dependencies(
     val dataCollector: DataCollector,
     val gitHubDataCollector: GitHubDataCollector,
     val copilotRemediationService: CopilotRemediationService,
+    val notificationService: NotificationService,
+    val notificationDigestJob: NotificationDigestJob,
 )
 
 val DependenciesKey = AttributeKey<Dependencies>("Dependencies")
@@ -240,6 +247,34 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
         vulnerabilityEnrichmentService = vulnService,
     )
 
+    val notificationRepository = NotificationRepositoryImpl(database)
+    val notificationEvaluator = NotificationEvaluator(
+        repository = notificationRepository,
+        riskAssessor = riskAssessor,
+        immediatelyThreshold = config.riskThresholdCritical,
+        prioritizeThreshold = config.riskThresholdHigh,
+    )
+    val notifierClient = HttpNotifierClient(
+        httpClient = httpClient,
+        baseUrl = config.notifierUrl,
+        naisTokenEndpoint = config.naisTokenRetrievalEndpoint,
+        tokenTarget = config.notifierTokenTarget,
+    )
+    val notificationService = NotificationService(
+        repository = notificationRepository,
+        evaluator = notificationEvaluator,
+        notifierClient = notifierClient,
+        naisApiService = naisApiClient,
+        userContextService = userContextService,
+        adminAuthorizationService = adminAuthorizationService,
+    )
+    val notificationDigestJob = NotificationDigestJob(
+        repository = notificationRepository,
+        evaluator = notificationEvaluator,
+        notifierClient = notifierClient,
+        tptUrl = config.tptUrl,
+    )
+
     val dependencies = Dependencies(
         appConfig = config,
         tokenIntrospectionService = tokenIntrospectionService,
@@ -267,6 +302,8 @@ val DependenciesPlugin = createApplicationPlugin(name = "Dependencies") {
         dataCollector = dataCollector,
         gitHubDataCollector = gitHubDataCollector,
         copilotRemediationService = copilotRemediationService,
+        notificationService = notificationService,
+        notificationDigestJob = notificationDigestJob,
     )
 
     application.attributes.put(DependenciesKey, dependencies)

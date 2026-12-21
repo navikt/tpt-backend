@@ -24,6 +24,7 @@ class ForbiddenException(message: String) : Exception(message)
 class NotFoundException(message: String) : Exception(message)
 class ConflictException(message: String) : Exception(message)
 class ServiceUnavailableException(message: String) : Exception(message)
+class UnprocessableEntityException(val type: String, message: String) : Exception(message)
 class InternalServerException(val context: String, cause: Throwable) : Exception("$context: ${cause.message}", cause)
 class NaisApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -114,6 +115,19 @@ fun Application.configureStatusPages() {
                     type = "about:blank",
                     title = "Conflict",
                     status = HttpStatusCode.Conflict.value,
+                    detail = cause.message,
+                    instance = call.request.uri
+                )
+            )
+        }
+
+        exception<UnprocessableEntityException> { call, cause ->
+            call.respondProblem(
+                HttpStatusCode.UnprocessableEntity,
+                ProblemDetail(
+                    type = cause.type,
+                    title = "Unprocessable Entity",
+                    status = HttpStatusCode.UnprocessableEntity.value,
                     detail = cause.message,
                     instance = call.request.uri
                 )

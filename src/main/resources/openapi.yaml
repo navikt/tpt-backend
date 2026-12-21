@@ -892,6 +892,150 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
+  /teams/{teamSlug}/notifications:
+    parameters:
+      - $ref: '#/components/parameters/TeamSlug'
+    get:
+      summary: List Slack notification subscriptions for a team
+      description: |
+        Returns the team's Slack digest subscriptions with destination health and the latest delivery.
+        Readable by members of the team and admins. `canEdit` is true for direct Nais team members and admins.
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Subscriptions for the team
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationSubscriptionsResponse'
+        '400':
+          $ref: '#/components/responses/NotificationBadRequest'
+        '401':
+          $ref: '#/components/responses/NotificationUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotificationForbidden'
+    post:
+      summary: Create a Slack notification subscription
+      description: |
+        Validates the Slack channel through appsec-notifiers and stores the subscription. Vulnerabilities that
+        already qualify are recorded as known, so the first digest only contains vulnerabilities that start
+        qualifying afterwards. A team can have at most 10 subscriptions.
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationSubscriptionRequest'
+      responses:
+        '201':
+          description: Subscription created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationSubscription'
+        '400':
+          $ref: '#/components/responses/NotificationBadRequest'
+        '401':
+          $ref: '#/components/responses/NotificationUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotificationForbidden'
+        '409':
+          description: Conflict - the team already has the maximum number of subscriptions
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/NotificationDestinationRejected'
+        '503':
+          $ref: '#/components/responses/NotificationNotifierUnavailable'
+  /teams/{teamSlug}/notifications/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TeamSlug'
+      - $ref: '#/components/parameters/NotificationSubscriptionId'
+    put:
+      summary: Update a Slack notification subscription
+      description: |
+        Replaces the subscription settings and validates the Slack channel again. Vulnerabilities that start
+        qualifying only because of changed filters or threshold are recorded as known and not notified.
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationSubscriptionRequest'
+      responses:
+        '200':
+          description: Subscription updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationSubscription'
+        '400':
+          $ref: '#/components/responses/NotificationBadRequest'
+        '401':
+          $ref: '#/components/responses/NotificationUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotificationForbidden'
+        '404':
+          $ref: '#/components/responses/NotificationNotFound'
+        '422':
+          $ref: '#/components/responses/NotificationDestinationRejected'
+        '503':
+          $ref: '#/components/responses/NotificationNotifierUnavailable'
+    delete:
+      summary: Delete a Slack notification subscription
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Subscription deleted
+        '400':
+          $ref: '#/components/responses/NotificationBadRequest'
+        '401':
+          $ref: '#/components/responses/NotificationUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotificationForbidden'
+        '404':
+          $ref: '#/components/responses/NotificationNotFound'
+  /teams/{teamSlug}/notifications/{id}/test:
+    parameters:
+      - $ref: '#/components/parameters/TeamSlug'
+      - $ref: '#/components/parameters/NotificationSubscriptionId'
+    post:
+      summary: Send a test message to the subscription's Slack channel
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Test message sent
+        '400':
+          $ref: '#/components/responses/NotificationBadRequest'
+        '401':
+          $ref: '#/components/responses/NotificationUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotificationForbidden'
+        '404':
+          $ref: '#/components/responses/NotificationNotFound'
+        '422':
+          $ref: '#/components/responses/NotificationDestinationRejected'
+        '503':
+          $ref: '#/components/responses/NotificationNotifierUnavailable'
   /callbacks/github/vulnerabilities:
     post:
       summary: Deliver GitHub vulnerability data for one repository
@@ -1019,6 +1163,58 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetail'
+    NotificationBadRequest:
+      description: Bad request - invalid team slug, subscription id or subscription settings
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotificationUnauthorized:
+      description: Unauthorized - invalid or missing bearer token
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotificationForbidden:
+      description: Forbidden - the user is not a member of the team (or, for changes, not a direct Nais member) and not an admin
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotificationNotFound:
+      description: Subscription not found for the team
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotificationDestinationRejected:
+      description: |
+        Slack rejected the channel. `type` is passed through from appsec-notifiers, for example
+        `channel-not-found`, `bot-not-in-channel` or `channel-archived`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotificationNotifierUnavailable:
+      description: appsec-notifiers or Slack is unavailable, try again later
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+  parameters:
+    TeamSlug:
+      name: teamSlug
+      in: path
+      required: true
+      schema:
+        type: string
+    NotificationSubscriptionId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   securitySchemes:
     bearerAuth:
       type: http
@@ -1031,6 +1227,134 @@ components:
       bearerFormat: JWT
       description: Machine-to-machine JWT issued to the tpt-data-collector application for the current cluster.
   schemas:
+    NotificationSubscriptionRequest:
+      type: object
+      required: [name, threshold, channelId, weekdays, hour]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        enabled:
+          type: boolean
+          default: true
+        threshold:
+          $ref: '#/components/schemas/NotificationRiskBand'
+        channelId:
+          type: string
+          pattern: '^[CG][A-Z0-9]{8,20}$'
+          description: Slack channel ID
+        workloads:
+          type: array
+          maxItems: 100
+          description: Workload names to include. Empty means all workloads.
+          items:
+            type: string
+        environments:
+          type: array
+          maxItems: 20
+          description: Environments to include. Empty means all environments.
+          items:
+            type: string
+        weekdays:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Weekday'
+        hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+          description: Hour of day in Europe/Oslo when the digest is sent
+    NotificationSubscriptionsResponse:
+      type: object
+      required: [teamSlug, canEdit, subscriptions]
+      properties:
+        teamSlug:
+          type: string
+        canEdit:
+          type: boolean
+        subscriptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationSubscription'
+    NotificationSubscription:
+      type: object
+      required:
+        [id, name, enabled, threshold, channelId, workloads, environments, weekdays, hour, timezone,
+         destinationStatus, changedBy, changedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        enabled:
+          type: boolean
+        threshold:
+          $ref: '#/components/schemas/NotificationRiskBand'
+        channelId:
+          type: string
+        channelName:
+          type: string
+          nullable: true
+        workloads:
+          type: array
+          items:
+            type: string
+        environments:
+          type: array
+          items:
+            type: string
+        weekdays:
+          type: array
+          items:
+            $ref: '#/components/schemas/Weekday'
+        hour:
+          type: integer
+        timezone:
+          type: string
+          example: Europe/Oslo
+        destinationStatus:
+          type: string
+          enum: [OK, BROKEN]
+          description: BROKEN when Slack rejected the channel during delivery. Saving the subscription again re-validates it.
+        destinationError:
+          type: string
+          nullable: true
+          description: Problem type from appsec-notifiers when the destination is broken
+        nextDueAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastDelivery:
+          $ref: '#/components/schemas/NotificationDelivery'
+        changedBy:
+          type: string
+        changedAt:
+          type: string
+          format: date-time
+    NotificationDelivery:
+      type: object
+      nullable: true
+      required: [status, at]
+      properties:
+        status:
+          type: string
+          enum: [PENDING, SENT, FAILED]
+        at:
+          type: string
+          format: date-time
+        error:
+          type: string
+          nullable: true
+    NotificationRiskBand:
+      type: string
+      enum: [IMMEDIATELY, PRIORITIZE]
+      description: Minimum risk band. PRIORITIZE also includes IMMEDIATELY.
+    Weekday:
+      type: string
+      enum: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY]
     CopilotRemediationsResponse:
       type: object
       required: [enabled, remediations]
